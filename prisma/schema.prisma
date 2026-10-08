@@ -72,19 +72,21 @@ enum CustomerStatus {
 }
 
 model User {
-  id            String    @id
-  name          String
-  email         String
-  emailVerified Boolean   @default(false)
-  image         String?
-  status        UserStatus @default(ACTIVE)
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
-  sessions      Session[]
-  accounts      Account[]
-  memberships   BusinessMember[]
-  notifications Notification[]
-  platformAdmin PlatformAdmin?
+  id                  String           @id
+  name                String
+  email               String
+  emailVerified       Boolean          @default(false)
+  image               String?
+  status              UserStatus       @default(ACTIVE)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+  sessions            Session[]
+  accounts            Account[]
+  memberships         BusinessMember[]
+  notifications       Notification[]
+  platformAdmin       PlatformAdmin?
+  sentInvitations     TeamInvitation[] @relation("TeamInvitationInviter")
+  acceptedInvitations TeamInvitation[] @relation("TeamInvitationAcceptor")
 
   @@unique([email])
   @@map("user")
@@ -204,31 +206,33 @@ model Verification {
 }
 
 model Business {
-  id            String         @id @default(cuid())
-  name          String
-  legalName     String?
-  email         String?
-  phone         String?
-  gstin         String?       @unique
-  gstRegistered Boolean        @default(false)
-  addressLine1  String?
-  addressLine2  String?
-  city          String?
-  state         String?
-  stateCode     String?
-  pincode       String?
-  country       String?
+  id                 String         @id @default(cuid())
+  name               String
+  legalName          String?
+  email              String?
+  phone              String?
+  gstin              String?        @unique
+  gstRegistered      Boolean        @default(false)
+  addressLine1       String?
+  addressLine2       String?
+  city               String?
+  state              String?
+  stateCode          String?
+  pincode            String?
+  country            String?
   // Full company-profile payload (bank/UPI/terms/prefix/logo etc.) — the
   // richer field set that has no dedicated Business column. Stored as a single
   // JSON blob so the whole profile round-trips faithfully and new fields need
   // no migration. The scalar columns above (name/gstin/address/...) stay in
   // sync from this blob on every update.
   companyProfileJson Json?
-  status        BusinessStatus @default(ACTIVE)
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  status             BusinessStatus @default(ACTIVE)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
 
   memberships       BusinessMember[]
+  invitations       TeamInvitation[]
+  auditLogs         TeamAuditLog[]
   branches          Branch[]
   customers         Customer[]
   products          Product[]
@@ -245,6 +249,8 @@ model Business {
   subscriptions     BusinessSubscription[]
   payments          PaymentRecord[]
   billingInvoices   BillingInvoice[]
+  businessBranches  BusinessBranch[]
+  customerBranches  CustomerBranch[]
 
   @@index([status])
   @@map("business")
@@ -262,17 +268,17 @@ model Business {
 //   Role display mapping (frontend labels): OWNER->Owner, MANAGER->Manager,
 //   ADMIN->Accountant, STAFF->Staff (the UI calls the ADMIN tier "Accountant").
 model BusinessMember {
-  id         String               @id @default(cuid())
-  userId     String
-  businessId String
-  role       BusinessMemberRole
-  status     BusinessMemberStatus @default(ACTIVE)
-  designation String?
-  phone      String?
-  permissions Json?
+  id           String               @id @default(cuid())
+  userId       String
+  businessId   String
+  role         BusinessMemberRole
+  status       BusinessMemberStatus @default(ACTIVE)
+  designation  String?
+  phone        String?
+  permissions  Json?
   lastActiveAt DateTime?
-  createdAt  DateTime             @default(now())
-  updatedAt  DateTime             @updatedAt
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
 
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
@@ -282,6 +288,152 @@ model BusinessMember {
   @@map("business_member")
 }
 
+// A pending TEAM INVITATION — the durable, token-bearing record that backs the
+// invite -> accept lifecycle. `BusinessMember(status=INVITED)` alone could not
+// carry that lifecycle: it had no secret to prove ownership of the invite, no
+// expiry, no consumed state, and no way to be revoked without deleting the row
+// the team list renders.
+//
+// Design notes:
+//  * NO placeholder `User` is created for a not-yet-registered invitee. A
+//    placeholder permanently consumed the unique `user.email` and made normal
+//    sign-up impossible (Better Auth answers USER_ALREADY_EXISTS). The invited
+//    address therefore lives ONLY here until a real account exists.
+//  * `tokenHash` stores SHA-256 of a 256-bit random token; the raw token exists
+//    only in the invitation email and is never stored or logged.
+//  * `role`/`permissions` are the INTENDED grant, fixed at invite time and
+//    already ceiling-checked against the inviter. Acceptance copies them onto
+//    the membership and never re-reads a client-supplied role.
+//  * `consumedAt`/`revokedAt` make the token strictly single-use.
+model TeamInvitation {
+  id               String             @id @default(cuid())
+  businessId       String
+  email            String
+  inviteeName      String?
+  role             BusinessMemberRole
+  designation      String?
+  phone            String?
+  permissions      Json?
+  tokenHash        String             @unique
+  invitedByUserId  String
+  acceptedByUserId String?
+  revokedByUserId  String?
+  expiresAt        DateTime
+  consumedAt       DateTime?
+  revokedAt        DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invitedBy  User     @relation("TeamInvitationInviter", fields: [invitedByUserId], references: [id], onDelete: Restrict)
+  acceptedBy User?    @relation("TeamInvitationAcceptor", fields: [acceptedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([businessId, email])
+  @@index([email])
+  @@index([businessId, createdAt])
+  @@map("team_invitation")
+}
+
+// Phase 2 — the tenant/team SECURITY audit trail.
+//
+// Scope: this is NOT generic application logging. It records who changed who can
+// reach a business, i.e. the team-invitation and membership mutations that alter
+// tenant access. A row exists only because a supported mutation SUCCEEDED.
+//
+// The enum deliberately contains exactly the actions the current application can
+// actually perform. There is no member role-change, permission-change, member
+// suspend/reactivate, or ownership-transfer mutation in this codebase today, so no
+// speculative event type was added for them (an unused event type is a promise the
+// audit trail cannot keep). Platform-admin user/business suspension is a different
+// concern and is already recorded in `platform_admin_log` by admin-audit-service;
+// it is deliberately not duplicated here.
+enum TeamAuditAction {
+  TEAM_INVITATION_CREATED
+  TEAM_INVITATION_REVOKED
+  TEAM_INVITATION_ACCEPTED
+  TEAM_MEMBER_REMOVED
+}
+
+// Immutable, tenant-scoped security audit of team access changes.
+//
+// IMMUTABILITY: append-only by construction. There is no `updatedAt` (a row that
+// could change would carry one), and the application exposes only INSERT + a
+// bounded, role-gated read - never update or delete. See
+// src/lib/team/team-audit-service.ts, which is the single write path.
+//
+// TENANT BOUNDARY: `businessId` is a real foreign key with `onDelete: Restrict`,
+// mirroring `platform_admin_log.actorAdminId`. That makes it impossible for an
+// audit row to reference a non-existent business, and impossible for a business
+// deletion to CASCADE the trail away (which is what `BusinessMember`'s Cascade
+// would otherwise do). It also means deleting a business that has audit history
+// fails loudly instead of silently erasing who-changed-what.
+//
+// ACTOR/TARGET IDENTIFIERS ARE DELIBERATELY NOT FOREIGN KEYS:
+//   * `actorUserId` is an identity SNAPSHOT of the authenticated session user.
+//     A foreign key with Restrict would make deleting a user impossible once they
+//     had ever changed team access, and Cascade would delete their audit history
+//     - i.e. deleting an account would erase the evidence. This mirrors
+//     `TeamInvitation.revokedByUserId`, which is likewise an FK-less snapshot.
+//   * `targetUserId`/`targetMemberId` point at rows that are DELETED by the very
+//     mutation being audited (`revokeTeamMember` deletes the membership row), so a
+//     foreign key here would make member removal impossible. They are history
+//     pointers, not live references.
+//
+// PRIVACY: no email addresses, names, phone numbers, invitation tokens, hashes or
+// session material are stored here. What explains an event (which roles, how many
+// invitations were killed, whether a seat was held) lives in the bounded, key-
+// sanitized `metadata` JSON instead.
+model TeamAuditLog {
+  id                 String              @id @default(cuid())
+  businessId         String
+  actorUserId        String
+  actorRole          BusinessMemberRole?
+  action             TeamAuditAction
+  targetUserId       String?
+  targetMemberId     String?
+  targetInvitationId String?
+  metadata           Json?
+  createdAt          DateTime            @default(now())
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+
+  @@index([businessId, createdAt])
+  @@index([businessId, action])
+  @@index([actorUserId])
+  @@index([targetUserId])
+  @@map("team_audit_log")
+}
+
+model BusinessBranch {
+  id           String   @id @default(cuid())
+  businessId   String
+  name         String
+  code         String?
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  state        String?
+  stateCode    String?
+  pincode      String?
+  country      String?
+  gstin        String?
+  phone        String?
+  email        String?
+  isActive     Boolean  @default(true)
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  business         Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoicesAsSeller Invoice[] @relation("InvoiceSellerBranch")
+
+  @@unique([businessId, code])
+  @@index([businessId, isDefault])
+  @@index([businessId, isActive])
+  @@map("business_branch")
+}
+
+// Keep legacy Branch model name for compatibility if needed? But better use BusinessBranch; also keep Branch as alias via migration? We'll add new model and migrate.
 model Branch {
   id           String   @id @default(cuid())
   businessId   String
@@ -313,54 +465,55 @@ model Branch {
 // names/emails/phones are intentionally NOT globally unique (allowed to repeat
 // across businesses).
 model Customer {
-  id                  String           @id @default(cuid())
-  businessId          String
-  code                String
-  type                CustomerType
-  name                String
-  avatarInitials      String
-  businessType        String?
-  gstStatus           CustomerGstStatus
-  gstin               String?
-  panNumber           String?
-  website             String?
-  contactName         String?
-  contactDesignation  String?
-  contactMobile       String?
-  contactEmail        String?
-  billingAddressLine1 String?
-  billingAddressLine2 String?
-  billingCity         String?
-  billingState        String?
-  billingPincode      String?
-  billingCountry      String?
+  id                   String            @id @default(cuid())
+  businessId           String
+  code                 String
+  type                 CustomerType
+  name                 String
+  avatarInitials       String
+  businessType         String?
+  gstStatus            CustomerGstStatus
+  gstin                String?
+  panNumber            String?
+  website              String?
+  contactName          String?
+  contactDesignation   String?
+  contactMobile        String?
+  contactEmail         String?
+  billingAddressLine1  String?
+  billingAddressLine2  String?
+  billingCity          String?
+  billingState         String?
+  billingPincode       String?
+  billingCountry       String?
   shippingAddressLine1 String?
   shippingAddressLine2 String?
-  shippingCity        String?
-  shippingState       String?
-  shippingPincode     String?
-  shippingCountry     String?
-  sameAsBilling       Boolean          @default(true)
-  stateCode           String?
-  creditLimit         Decimal          @default(0)
-  paymentTerms        String?
-  notes               String?
-  status              CustomerStatus   @default(Active)
-  outstandingBalance  Decimal          @default(0)
-  totalSales          Decimal          @default(0)
-  totalInvoices       Int              @default(0)
-  lastPaymentAmount   Decimal?
-  lastPaymentDate     DateTime?
-  lastPaymentMethod   String?
-  createdDate         DateTime         @default(now())
-  sinceDate           DateTime?
-  createdAt           DateTime         @default(now())
-  updatedAt           DateTime         @updatedAt
+  shippingCity         String?
+  shippingState        String?
+  shippingPincode      String?
+  shippingCountry      String?
+  sameAsBilling        Boolean           @default(true)
+  stateCode            String?
+  creditLimit          Decimal           @default(0)
+  paymentTerms         String?
+  notes                String?
+  status               CustomerStatus    @default(Active)
+  outstandingBalance   Decimal           @default(0)
+  totalSales           Decimal           @default(0)
+  totalInvoices        Int               @default(0)
+  lastPaymentAmount    Decimal?
+  lastPaymentDate      DateTime?
+  lastPaymentMethod    String?
+  createdDate          DateTime          @default(now())
+  sinceDate            DateTime?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
 
-  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  invoices Invoice[]
+  business   Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoices   Invoice[]
   quotations Quotation[]
-  estimates Estimate[]
+  estimates  Estimate[]
+  branches   CustomerBranch[]
 
   @@index([businessId])
   @@index([businessId, name])
@@ -376,23 +529,23 @@ model Customer {
 // format-validated (never guessed/generated). Product names are intentionally
 // NOT globally unique.
 model Product {
-  id            String  @id @default(cuid())
+  id            String   @id @default(cuid())
   businessId    String
   name          String
   sku           String
-  category      String  @default("General")
-  unit          String  @default("Pcs")
-  unitPrice     Decimal @default(0)
-  stockQuantity Decimal @default(0)
+  category      String   @default("General")
+  unit          String   @default("Pcs")
+  unitPrice     Decimal  @default(0)
+  stockQuantity Decimal  @default(0)
   hsnSac        String?
-  gstRate       Decimal @default(18)
+  gstRate       Decimal  @default(18)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  invoiceItems InvoiceItem[]
-  quotationItems QuotationItem[]
-  estimateItems EstimateItem[]
+  business           Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoiceItems       InvoiceItem[]
+  quotationItems     QuotationItem[]
+  estimateItems      EstimateItem[]
   purchaseOrderItems PurchaseOrderItem[]
 
   @@index([businessId])
@@ -447,20 +600,20 @@ enum InvoiceStatus {
 // unique. At most one FY may be active per business (enforced transactionally
 // in the service layer and by a partial unique index).
 model FinancialYear {
-  id        String   @id @default(cuid())
+  id         String   @id @default(cuid())
   businessId String
-  name      String
-  startDate DateTime
-  endDate   DateTime
-  isActive  Boolean  @default(false)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  name       String
+  startDate  DateTime
+  endDate    DateTime
+  isActive   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
-  business  Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  sequences DocumentSequence[]
-  invoices  Invoice[]
-  quotations Quotation[]
-  estimates Estimate[]
+  business       Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  sequences      DocumentSequence[]
+  invoices       Invoice[]
+  quotations     Quotation[]
+  estimates      Estimate[]
   purchaseOrders PurchaseOrder[]
 
   @@unique([businessId, name])
@@ -474,14 +627,14 @@ model FinancialYear {
 // and atomically increments) — exactly like frontend `nextSequence`.
 // Allocation must be atomic (row lock / RETURNING), never SELECT-then-increment.
 model DocumentSequence {
-  id             String       @id @default(cuid())
-  businessId     String
+  id              String       @id @default(cuid())
+  businessId      String
   financialYearId String
-  kind           DocumentKind
-  prefix         String       @default("INV")
-  nextNumber     Int          @default(1)
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
+  kind            DocumentKind
+  prefix          String       @default("INV")
+  nextNumber      Int          @default(1)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
 
   business      Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
   financialYear FinancialYear @relation(fields: [financialYearId], references: [id], onDelete: Cascade)
@@ -501,43 +654,80 @@ model DocumentSequence {
 // vehicleSnapshot) of exactly what was invoiced at creation time for faithful
 // historical rendering. An invoice MAY intentionally reference a deleted
 // customer/product — the FK is SetNull and the snapshot preserves history.
-model Invoice {
-  id              String        @id @default(cuid())
-  businessId      String
-  financialYearId String
-  invoiceNumber   String
-  invoiceDate     DateTime
-  customerId      String?
-  placeOfSupply   String?
-  placeOfSupplyCode String?
-  taxType         TaxType       @default(intrastate)
-  status          InvoiceStatus @default(Draft)
-  pricingMode     PricingMode   @default(inclusive)
-  subtotal        Decimal       @default(0)
-  totalDiscount   Decimal       @default(0)
-  taxableAmount   Decimal       @default(0)
-  cgst            Decimal       @default(0)
-  sgst            Decimal       @default(0)
-  igst            Decimal       @default(0)
-  totalTax        Decimal       @default(0)
-  grandTotal      Decimal       @default(0)
-  notes           String?
-  terms           String?
-  dueDate         DateTime?
-  ewayBillNumber  String?
-  ewayBillDate    DateTime?
-  customerSnapshot   Json?
-  companySnapshot    Json?
-  vehicleSnapshot    Json?
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
+model CustomerBranch {
+  id           String   @id @default(cuid())
+  businessId   String
+  customerId   String
+  name         String
+  code         String?
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  state        String?
+  stateCode    String?
+  pincode      String?
+  country      String?
+  gstin        String?
+  phone        String?
+  email        String?
+  isActive     Boolean  @default(true)
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  business      Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  financialYear FinancialYear  @relation(fields: [financialYearId], references: [id], onDelete: Cascade)
-  customer      Customer?      @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  items         InvoiceItem[]
-  conversionsFromQuotations Quotation[] @relation("QuotationToInvoice")
-  conversionsFromEstimates  Estimate[] @relation("EstimateToInvoice")
+  business           Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer           Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  invoicesAsCustomer Invoice[] @relation("InvoiceCustomerBranch")
+
+  @@unique([customerId, code])
+  @@index([businessId, customerId, isDefault])
+  @@index([businessId, customerId, isActive])
+  @@map("customer_branch")
+}
+
+model Invoice {
+  id                     String        @id @default(cuid())
+  businessId             String
+  financialYearId        String
+  invoiceNumber          String
+  invoiceDate            DateTime
+  customerId             String?
+  sellerBranchId         String?
+  customerBranchId       String?
+  placeOfSupply          String?
+  placeOfSupplyCode      String?
+  taxType                TaxType       @default(intrastate)
+  status                 InvoiceStatus @default(Draft)
+  pricingMode            PricingMode   @default(inclusive)
+  subtotal               Decimal       @default(0)
+  totalDiscount          Decimal       @default(0)
+  taxableAmount          Decimal       @default(0)
+  cgst                   Decimal       @default(0)
+  sgst                   Decimal       @default(0)
+  igst                   Decimal       @default(0)
+  totalTax               Decimal       @default(0)
+  grandTotal             Decimal       @default(0)
+  notes                  String?
+  terms                  String?
+  dueDate                DateTime?
+  ewayBillNumber         String?
+  ewayBillDate           DateTime?
+  customerSnapshot       Json?
+  companySnapshot        Json?
+  vehicleSnapshot        Json?
+  sellerBranchSnapshot   Json?
+  customerBranchSnapshot Json?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  business                  Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  financialYear             FinancialYear   @relation(fields: [financialYearId], references: [id], onDelete: Cascade)
+  customer                  Customer?       @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  sellerBranch              BusinessBranch? @relation("InvoiceSellerBranch", fields: [sellerBranchId], references: [id], onDelete: Restrict)
+  customerBranch            CustomerBranch? @relation("InvoiceCustomerBranch", fields: [customerBranchId], references: [id], onDelete: Restrict)
+  items                     InvoiceItem[]
+  conversionsFromQuotations Quotation[]     @relation("QuotationToInvoice")
+  conversionsFromEstimates  Estimate[]      @relation("EstimateToInvoice")
 
   @@unique([businessId, invoiceNumber])
   @@index([businessId, financialYearId])
@@ -614,44 +804,44 @@ enum EstimateStatus {
 // recorded on the quotation (`convertedInvoice*`) without ever mutating the
 // rest of the document.
 model Quotation {
-  id                 String          @id @default(cuid())
-  businessId         String
-  financialYearId    String
-  quotationNumber    String
-  quotationDate      DateTime
-  validUntil         DateTime?
-  customerId         String?
-  placeOfSupply      String?
-  placeOfSupplyCode  String?
-  taxType            TaxType         @default(intrastate)
-  status             QuotationStatus @default(Draft)
-  pricingMode        PricingMode     @default(inclusive)
-  subtotal           Decimal         @default(0)
-  totalDiscount      Decimal         @default(0)
-  taxableAmount      Decimal         @default(0)
-  cgst               Decimal         @default(0)
-  sgst               Decimal         @default(0)
-  igst               Decimal         @default(0)
-  totalTax           Decimal         @default(0)
-  grandTotal         Decimal         @default(0)
-  notes              String?
-  terms              String?
-  sourceEstimateId   String?
-  convertedInvoiceId String?
+  id                     String          @id @default(cuid())
+  businessId             String
+  financialYearId        String
+  quotationNumber        String
+  quotationDate          DateTime
+  validUntil             DateTime?
+  customerId             String?
+  placeOfSupply          String?
+  placeOfSupplyCode      String?
+  taxType                TaxType         @default(intrastate)
+  status                 QuotationStatus @default(Draft)
+  pricingMode            PricingMode     @default(inclusive)
+  subtotal               Decimal         @default(0)
+  totalDiscount          Decimal         @default(0)
+  taxableAmount          Decimal         @default(0)
+  cgst                   Decimal         @default(0)
+  sgst                   Decimal         @default(0)
+  igst                   Decimal         @default(0)
+  totalTax               Decimal         @default(0)
+  grandTotal             Decimal         @default(0)
+  notes                  String?
+  terms                  String?
+  sourceEstimateId       String?
+  convertedInvoiceId     String?
   convertedInvoiceNumber String?
-  convertedAt        DateTime?
-  customerSnapshot   Json?
-  companySnapshot    Json?
-  createdAt          DateTime        @default(now())
-  updatedAt          DateTime        @updatedAt
+  convertedAt            DateTime?
+  customerSnapshot       Json?
+  companySnapshot        Json?
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
 
-  business              Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  financialYear         FinancialYear  @relation(fields: [financialYearId], references: [id], onDelete: Cascade)
-  customer              Customer?      @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  sourceEstimate        Estimate?      @relation("QuotationSourceEstimate", fields: [sourceEstimateId], references: [id], onDelete: SetNull)
-  convertedInvoice      Invoice?       @relation("QuotationToInvoice", fields: [convertedInvoiceId], references: [id], onDelete: SetNull)
-  convertedFromEstimates Estimate[]    @relation("EstimateToQuotation")
-  items                 QuotationItem[]
+  business               Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  financialYear          FinancialYear   @relation(fields: [financialYearId], references: [id], onDelete: Cascade)
+  customer               Customer?       @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  sourceEstimate         Estimate?       @relation("QuotationSourceEstimate", fields: [sourceEstimateId], references: [id], onDelete: SetNull)
+  convertedInvoice       Invoice?        @relation("QuotationToInvoice", fields: [convertedInvoiceId], references: [id], onDelete: SetNull)
+  convertedFromEstimates Estimate[]      @relation("EstimateToQuotation")
+  items                  QuotationItem[]
 
   @@unique([businessId, quotationNumber])
   @@index([businessId, financialYearId])
@@ -694,38 +884,38 @@ model QuotationItem {
 // explicit conversions are recorded on the estimate and preserved: to a new
 // Quotation (`convertedQuotation*`) and/or a new Invoice (`convertedInvoice*`).
 model Estimate {
-  id                   String         @id @default(cuid())
-  businessId           String
-  financialYearId      String
-  estimateNumber       String
-  estimateDate         DateTime
-  validUntil           DateTime?
-  scope                String?
-  customerId           String?
-  placeOfSupply        String?
-  placeOfSupplyCode    String?
-  taxType              TaxType        @default(intrastate)
-  status               EstimateStatus @default(Draft)
-  pricingMode          PricingMode    @default(inclusive)
-  subtotal             Decimal        @default(0)
-  totalDiscount        Decimal        @default(0)
-  taxableAmount        Decimal        @default(0)
-  cgst                 Decimal        @default(0)
-  sgst                 Decimal        @default(0)
-  igst                 Decimal        @default(0)
-  totalTax             Decimal        @default(0)
-  grandTotal           Decimal        @default(0)
-  notes                String?
-  terms                String?
-  convertedQuotationId String?
+  id                       String         @id @default(cuid())
+  businessId               String
+  financialYearId          String
+  estimateNumber           String
+  estimateDate             DateTime
+  validUntil               DateTime?
+  scope                    String?
+  customerId               String?
+  placeOfSupply            String?
+  placeOfSupplyCode        String?
+  taxType                  TaxType        @default(intrastate)
+  status                   EstimateStatus @default(Draft)
+  pricingMode              PricingMode    @default(inclusive)
+  subtotal                 Decimal        @default(0)
+  totalDiscount            Decimal        @default(0)
+  taxableAmount            Decimal        @default(0)
+  cgst                     Decimal        @default(0)
+  sgst                     Decimal        @default(0)
+  igst                     Decimal        @default(0)
+  totalTax                 Decimal        @default(0)
+  grandTotal               Decimal        @default(0)
+  notes                    String?
+  terms                    String?
+  convertedQuotationId     String?
   convertedQuotationNumber String?
-  convertedInvoiceId   String?
-  convertedInvoiceNumber String?
-  convertedAt          DateTime?
-  customerSnapshot     Json?
-  companySnapshot      Json?
-  createdAt            DateTime       @default(now())
-  updatedAt            DateTime       @updatedAt
+  convertedInvoiceId       String?
+  convertedInvoiceNumber   String?
+  convertedAt              DateTime?
+  customerSnapshot         Json?
+  companySnapshot          Json?
+  createdAt                DateTime       @default(now())
+  updatedAt                DateTime       @updatedAt
 
   business           Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
   financialYear      FinancialYear  @relation(fields: [financialYearId], references: [id], onDelete: Cascade)
@@ -777,35 +967,35 @@ model EstimateItem {
 // master and capture product snapshots; GST uses the shared engine. Historical
 // + immutable like the other sales documents.
 model PurchaseOrder {
-  id               String             @id @default(cuid())
-  businessId       String
-  financialYearId  String
-  poNumber         String
-  poDate           DateTime
-  deliveryDate     DateTime?
-  deliveryAddress  String?
-  deliveryMode     String?
-  placeOfSupply    String?
+  id                String      @id @default(cuid())
+  businessId        String
+  financialYearId   String
+  poNumber          String
+  poDate            DateTime
+  deliveryDate      DateTime?
+  deliveryAddress   String?
+  deliveryMode      String?
+  placeOfSupply     String?
   placeOfSupplyCode String?
-  taxType          TaxType            @default(intrastate)
-  status           String             @default("Draft")
-  pricingMode      PricingMode        @default(inclusive)
-  subtotal         Decimal            @default(0)
-  totalDiscount    Decimal            @default(0)
-  taxableAmount    Decimal            @default(0)
-  cgst             Decimal            @default(0)
-  sgst             Decimal            @default(0)
-  igst             Decimal            @default(0)
-  totalTax         Decimal            @default(0)
-  grandTotal       Decimal            @default(0)
-  notes            String?
-  terms            String?
-  vendorSnapshot   Json?
-  createdAt        DateTime           @default(now())
-  updatedAt        DateTime           @updatedAt
+  taxType           TaxType     @default(intrastate)
+  status            String      @default("Draft")
+  pricingMode       PricingMode @default(inclusive)
+  subtotal          Decimal     @default(0)
+  totalDiscount     Decimal     @default(0)
+  taxableAmount     Decimal     @default(0)
+  cgst              Decimal     @default(0)
+  sgst              Decimal     @default(0)
+  igst              Decimal     @default(0)
+  totalTax          Decimal     @default(0)
+  grandTotal        Decimal     @default(0)
+  notes             String?
+  terms             String?
+  vendorSnapshot    Json?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
 
-  business      Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  financialYear FinancialYear  @relation(fields: [financialYearId], references: [id], onDelete: Cascade)
+  business      Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  financialYear FinancialYear       @relation(fields: [financialYearId], references: [id], onDelete: Cascade)
   items         PurchaseOrderItem[]
 
   @@unique([businessId, poNumber])
@@ -816,25 +1006,25 @@ model PurchaseOrder {
 }
 
 model PurchaseOrderItem {
-  id            String      @id @default(cuid())
+  id              String      @id @default(cuid())
   purchaseOrderId String
-  productId     String?
-  productName   String
-  sku           String?
-  hsnSac        String?
-  unit          String?
-  quantity      Decimal     @default(1)
-  rate          Decimal     @default(0)
-  pricingMode   PricingMode @default(inclusive)
-  gstRate       Decimal     @default(0)
-  taxableAmount Decimal     @default(0)
-  cgst          Decimal     @default(0)
-  sgst          Decimal     @default(0)
-  igst          Decimal     @default(0)
-  taxAmount     Decimal     @default(0)
-  totalAmount   Decimal     @default(0)
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
+  productId       String?
+  productName     String
+  sku             String?
+  hsnSac          String?
+  unit            String?
+  quantity        Decimal     @default(1)
+  rate            Decimal     @default(0)
+  pricingMode     PricingMode @default(inclusive)
+  gstRate         Decimal     @default(0)
+  taxableAmount   Decimal     @default(0)
+  cgst            Decimal     @default(0)
+  sgst            Decimal     @default(0)
+  igst            Decimal     @default(0)
+  taxAmount       Decimal     @default(0)
+  totalAmount     Decimal     @default(0)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
 
   purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
   product       Product?      @relation(fields: [productId], references: [id], onDelete: SetNull)
@@ -865,31 +1055,31 @@ model PurchaseOrderItem {
 // expense is a financial record; deleting a Business cascades everything.
 // ---------------------------------------------------------------------------
 model Vehicle {
-  id                   String   @id @default(cuid())
-  businessId           String
-  registrationNumber   String
-  makeModel            String
-  vehicleType          String
-  fuelType             String
-  manufacturingYear    Int
-  chassisNumber        String?
-  engineNumber         String?
-  assignedRoute        String?
-  driverName           String
-  driverPhone          String
-  driverLicense        String?
-  driverLicenseExpiry  DateTime?
+  id                    String    @id @default(cuid())
+  businessId            String
+  registrationNumber    String
+  makeModel             String
+  vehicleType           String
+  fuelType              String
+  manufacturingYear     Int
+  chassisNumber         String?
+  engineNumber          String?
+  assignedRoute         String?
+  driverName            String
+  driverPhone           String
+  driverLicense         String?
+  driverLicenseExpiry   DateTime?
   insurancePolicyNumber String?
-  insuranceExpiry      DateTime?
-  fcExpiry             DateTime?
-  pucExpiry            DateTime?
-  currentOdometer      Int      @default(0)
-  status               String   @default("Active")
-  lastServiceDate      DateTime?
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  insuranceExpiry       DateTime?
+  fcExpiry              DateTime?
+  pucExpiry             DateTime?
+  currentOdometer       Int       @default(0)
+  status                String    @default("Active")
+  lastServiceDate       DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
-  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
   expenses Expense[]
 
   @@unique([businessId, registrationNumber])
@@ -918,31 +1108,31 @@ model Vehicle {
 // or orphan a financial record). Business cascade handles tenant cleanup.
 // ---------------------------------------------------------------------------
 model Expense {
-  id                 String   @id @default(cuid())
-  businessId         String
-  expenseNumber      String
-  title              String
-  category           String
-  amount             Decimal
-  date               DateTime
-  paymentMethod      String
-  paidFromAccount    String?
-  referenceNumber    String?
-  vendor             String
-  expenseType        String
-  status             String   @default("Paid")
-  notes              String?
-  receiptUrl         String?
-  receiptName        String?
-  receiptSize        String?
-  vehicleId          String?
+  id                  String   @id @default(cuid())
+  businessId          String
+  expenseNumber       String
+  title               String
+  category            String
+  amount              Decimal
+  date                DateTime
+  paymentMethod       String
+  paidFromAccount     String?
+  referenceNumber     String?
+  vendor              String
+  expenseType         String
+  status              String   @default("Paid")
+  notes               String?
+  receiptUrl          String?
+  receiptName         String?
+  receiptSize         String?
+  vehicleId           String?
   vehicleRegistration String?
-  createdBy          String?
-  createdById        String?
-  approvedBy         String?
-  approvedById       String?
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  createdBy           String?
+  createdById         String?
+  approvedBy          String?
+  approvedById        String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
   vehicle  Vehicle? @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
@@ -969,18 +1159,18 @@ model Expense {
 // of another user is a cross-tenant 404, never a disclosure.
 // ---------------------------------------------------------------------------
 model Notification {
-  id         String   @id @default(cuid())
+  id         String    @id @default(cuid())
   userId     String
   businessId String?
   type       String
   title      String
   message    String?
-  isRead     Boolean  @default(false)
+  isRead     Boolean   @default(false)
   readAt     DateTime?
   entityType String?
   entityId   String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
   user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   business Business? @relation(fields: [businessId], references: [id], onDelete: Cascade)
@@ -1081,17 +1271,17 @@ enum PaymentStatus {
 // enterprise); the catalog is application-controlled — there is NO public
 // mutation API for it (Phase 4A: read-only via GET /api/billing/plans).
 model PlanCatalog {
-  id                      String                @id
+  id                      String   @id
   name                    String
   description             String?
-  price                   Decimal               @db.Decimal(12, 2)
-  period                  String                @default("month")
-  businessNetworkIncluded Boolean               @default(false)
+  price                   Decimal  @db.Decimal(12, 2)
+  period                  String   @default("month")
+  businessNetworkIncluded Boolean  @default(false)
   limits                  Json
   featureEntitlements     Json?
-  active                  Boolean               @default(true)
-  createdAt               DateTime              @default(now())
-  updatedAt               DateTime              @updatedAt
+  active                  Boolean  @default(true)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
 
   subscriptions BusinessSubscription[]
   payments      PaymentRecord[]
@@ -1121,10 +1311,10 @@ model BusinessSubscription {
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
 
-  business Business             @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  plan     PlanCatalog          @relation(fields: [planId], references: [id], onDelete: Restrict)
-  payments PaymentRecord[]
-  events   SubscriptionEvent[]
+  business        Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  plan            PlanCatalog         @relation(fields: [planId], references: [id], onDelete: Restrict)
+  payments        PaymentRecord[]
+  events          SubscriptionEvent[]
   billingInvoices BillingInvoice[]
 
   @@index([businessId, status])
@@ -1157,9 +1347,9 @@ model PaymentRecord {
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
-  business     Business              @relation(fields: [businessId], references: [id], onDelete: Restrict)
-  subscription BusinessSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
-  plan         PlanCatalog           @relation(fields: [planId], references: [id], onDelete: Restrict)
+  business       Business              @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  subscription   BusinessSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  plan           PlanCatalog           @relation(fields: [planId], references: [id], onDelete: Restrict)
   billingInvoice BillingInvoice?
 
   @@index([businessId, createdAt])
@@ -1172,11 +1362,11 @@ model PaymentRecord {
 // Append-only audit trail for a subscription. NEVER update historical rows.
 // Events without a subscription link are preserved via SetNull (orphanable).
 model SubscriptionEvent {
-  id             String    @id @default(cuid())
+  id             String   @id @default(cuid())
   subscriptionId String?
   type           String
   payload        Json
-  createdAt      DateTime  @default(now())
+  createdAt      DateTime @default(now())
 
   subscription BusinessSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
 

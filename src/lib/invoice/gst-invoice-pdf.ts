@@ -108,6 +108,16 @@ function wrap(
   return lines.length > 0 ? lines : [""];
 }
 
+
+function getFromSnapshot(snap: any, keys: string[]): string | null {
+  if (!snap || typeof snap !== 'object') return null;
+  for (const k of keys) {
+    const v = (snap as any)[k];
+    if (v) return String(v);
+  }
+  return null;
+}
+
 interface Surface {
   page: PDFPage;
   y: number;

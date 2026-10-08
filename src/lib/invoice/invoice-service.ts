@@ -1,8 +1,8 @@
-// Server-side Invoice service layer (multi-tenant, historical).
+﻿// Server-side Invoice service layer (multi-tenant, historical).
 //
 // SECURITY: Every operation resolves the authenticated user's membership in the
 // requested `businessId` (via getBusinessForMember) before touching any data.
-// The `businessId` is a REQUESTED TARGET only — the verified membership is the
+// The `businessId` is a REQUESTED TARGET only â€” the verified membership is the
 // source of truth for the tenant scope. The customer, financial year and every
 // product are additionally re-verified as belonging to that same business, so a
 // caller can never attach another tenant's customer/product/FY to an invoice.
@@ -14,10 +14,9 @@
 // Business settings never silently rewrite an issued invoice.
 //
 // TAX / GST: Totals are RECOMPUTED server-side using the exact same GST engine
-// the frontend uses (src/lib/invoice.ts) — client-sent totals are never
+// the frontend uses (src/lib/invoice.ts) â€” client-sent totals are never
 // trusted. Tax type (CGST+SGST vs IGST) is derived from the seller's state code
 // (Business.stateCode) vs the place-of-supply state code.
-
 import { prisma } from "@/lib/prisma";
 import { requireBusinessPermission } from "@/lib/business/business-service";
 import { assertCreateAllowed } from "@/lib/billing/entitlements-server";
@@ -52,10 +51,8 @@ import {
   normalizeManualInvoiceNumber,
 } from "@/lib/invoice";
 import { Prisma } from "@/generated/prisma/client";
-
 const MAX_STRING = 1000;
 const MAX_ITEMS = 100;
-
 const INVOICE_STATUSES = [
   "Paid",
   "Pending",
@@ -63,61 +60,50 @@ const INVOICE_STATUSES = [
   "Draft",
   "Cancelled",
 ] as const;
-
-// F4 — statuses a NEW invoice may be born with. "Paid" (a real payment event)
+// F4 â€” statuses a NEW invoice may be born with. "Paid" (a real payment event)
 // and "Cancelled" (a closure decision) are recorded through explicit server-side
 // transitions (`transitionInvoiceStatus`), never chosen by the client at create
 // time. The workflow is Draft -> Pending -> Paid, with Overdue/Cancelled reached
 // only by server-authorized lifecycle operations.
 const INVOICE_CREATEABLE_STATUSES = ["Draft", "Pending", "Overdue"] as const;
-
 const PRICING_MODES = ["inclusive", "exclusive"] as const;
-
 // India GST slabs currently used by the app (relative GST rate %). Forbidding
 // arbitrary rates keeps master data and invoice lines coherent.
 const GST_RATES: number[] = [0, 0.25, 3, 5, 12, 18, 28];
-
 function str(v: unknown): string | undefined {
   if (v == null) return undefined;
   const s = String(v).trim();
   return s === "" ? undefined : s;
 }
-
 function num(v: unknown): number | undefined {
   if (v == null) return undefined;
   const n = Number(v);
   return Number.isFinite(n) ? n : undefined;
 }
-
 function validateBusinessId(businessId: unknown): string {
   const id = str(businessId);
   if (!id) throw new ValidationError("businessId is required");
   if (id.length > 64) throw new ValidationError("businessId is invalid");
   return id;
 }
-
 function validateId(id: unknown, field = "Missing resource id"): string {
   const v = str(id);
   if (!v) throw new ValidationError(field);
   if (v.length > 64) throw new ValidationError("Invalid resource id");
   return v;
 }
-
 function shortText(v: unknown, field: string): string | undefined {
   const s = str(v);
   if (s && s.length > MAX_STRING) throw new ValidationError(`${field} is too long`);
   return s;
 }
-
 // Join the customer billing address the same way the frontend renders it on an
 // invoice ("addr1, city, state, pincode"), falling back to available parts.
 function joinAddress(parts: (string | null | undefined)[]): string {
   return parts.map((p) => (p ? String(p).trim() : "")).filter(Boolean).join(", ");
 }
-
 type InvoiceStatusT = (typeof INVOICE_STATUSES)[number];
 type PricingModeT = (typeof PRICING_MODES)[number];
-
 export interface InvoiceItemInput {
   productId?: string;
   description?: string;
@@ -126,7 +112,6 @@ export interface InvoiceItemInput {
   rate?: number;
   gstRate?: number;
 }
-
 interface NormalizedItem {
   productId: string | null;
   productName: string;
@@ -137,17 +122,15 @@ interface NormalizedItem {
   rate: number;
   gstRate: number;
 }
-
 function validateMoney(v: unknown, field: string): number {
   const n = num(v);
   if (n == null) throw new ValidationError(`${field} is required`);
   if (!Number.isFinite(n) || n < 0) throw new ValidationError(`${field} must be a non-negative number`);
   return n;
 }
-
 // Identity and accounting fields are immutable once minted (id, tenant binding,
 // financial-year binding, prefix, conversion linkage). Attempting to supply any
-// of them on the ordinary PATCH is rejected (400) — those are engine-owned and
+// of them on the ordinary PATCH is rejected (400) â€” those are engine-owned and
 // never client-editable.
 //
 // `invoiceNumber` and `items` are intentionally NOT in this list: under the
@@ -156,10 +139,10 @@ function validateMoney(v: unknown, field: string): number {
 // business-scoped unique constraint on (businessId, invoiceNumber) is the
 // concurrency backstop for renumbering). Editing a line may change the product
 // (swap in another product from the tenant's master), the quantity, or the
-// price — never the HSN/SAC, unit, GST rate, discount or snapshot fields, which
+// price â€” never the HSN/SAC, unit, GST rate, discount or snapshot fields, which
 // are re-derived from the product master (or kept frozen for custom lines) and
-// recalculated by the GST engine. Everything else — customer, dates, notes/
-// terms, place of supply, e-way bill, company snapshot — is created-and-frozen.
+// recalculated by the GST engine. Everything else â€” customer, dates, notes/
+// terms, place of supply, e-way bill, company snapshot â€” is created-and-frozen.
 const INVOICE_PROTECTED_KEYS = [
   "id",
   "businessId",
@@ -170,8 +153,7 @@ const INVOICE_PROTECTED_KEYS = [
   "invoicePrefix",
   "sourceDocument",
 ] as const;
-
-// F4 — keys whose values are engine-computed (never client-supplied).
+// F4 â€” keys whose values are engine-computed (never client-supplied).
 const INVOICE_TOTAL_KEYS = [
   "subtotal",
   "totalDiscount",
@@ -182,7 +164,6 @@ const INVOICE_TOTAL_KEYS = [
   "totalTax",
   "grandTotal",
 ] as const;
-
 // --------------------------------------------------------------------------
 // Input normalization + per-line GST computation (mirrors src/lib/invoice.ts)
 // --------------------------------------------------------------------------
@@ -214,7 +195,6 @@ function normalizeInvoiceItems(rawItems: unknown): NormalizedItem[] {
     const unit = str(item.unit) ?? "Pcs";
     const sku = shortText(item.sku, `${prefix}.sku`) ?? null;
     const hsnSac = shortText(item.hsnSac, `${prefix}.hsnSac`) ?? null;
-
     return {
       productId: productIdRaw ? validateId(productIdRaw, `${prefix}.productId is invalid`) : null,
       productName: description,
@@ -227,31 +207,29 @@ function normalizeInvoiceItems(rawItems: unknown): NormalizedItem[] {
     };
   });
 }
-
 function normalizeInvoicePayload(raw: Record<string, unknown>) {
   const customerId = validateId(raw.customerId, "customerId is required");
-
   const items = normalizeInvoiceItems(raw.items);
-
   return {
     customerId,
     items,
     invoiceDate: str(raw.invoiceDate),
     status: (str(raw.status) ?? "Pending") as InvoiceStatusT,
     notes: shortText(raw.notes, "notes"),
-  notesTerms: shortText(raw.terms, "terms"),
-  placeOfSupply: str(raw.placeOfSupply),
-  placeOfSupplyCode: str(raw.placeOfSupplyCode),
-  prefix: str(raw.invoicePrefix ?? raw.prefix) ?? undefined,
-  invoiceNumber: str(raw.invoiceNumber) ?? undefined,
-  company: (raw.company ?? null) as Record<string, unknown> | null,
-  vehicle: (raw.vehicle ?? null) as Record<string, unknown> | null,
+    terms: shortText(raw.terms, "terms"),
+    placeOfSupply: str(raw.placeOfSupply),
+    placeOfSupplyCode: str(raw.placeOfSupplyCode),
+    prefix: str(raw.invoicePrefix ?? raw.prefix) ?? undefined,
+    invoiceNumber: str(raw.invoiceNumber) ?? undefined,
+    company: (raw.company ?? null) as Record<string, unknown> | null,
+    vehicle: (raw.vehicle ?? null) as Record<string, unknown> | null,
     dueDate: str(raw.dueDate),
     ewayBillNumber: shortText(raw.ewayBillNumber, "ewayBillNumber"),
     ewayBillDate: str(raw.ewayBillDate),
+    sellerBranchId: str(raw.sellerBranchId),
+    customerBranchId: str(raw.customerBranchId),
   };
 }
-
 // Build the historical seller (company) snapshot. Accepts the snapshot the
 // frontend already holds (CompanyProfile-equivalent); never depends on the
 // mutable Business row alone because the richer profile (bank/UPI/terms/prefix)
@@ -273,14 +251,12 @@ function sellerStateCode(business: {
   );
   return matched ? matched.code : "";
 }
-
 // The seller (company) snapshot is built by the shared helper imported above
 // (buildCompanySnapshot + companyProfileRecord from @/lib/sales-document/shared)
 // so the Invoice, Quotation and Estimate services cannot drift apart. It is fed
 // the authoritative stored profile, never a client-supplied object, and it
 // validates logoUrl / digitalSignatureUrl as image data URLs rather than
 // through the short-text cap.
-
 // Build the customer snapshot from the CURRENT customer master row (server-side,
 // authoritative, tenant-scoped). Includes every field the invoice PDF renders.
 function buildCustomerSnapshot(customer: {
@@ -318,7 +294,6 @@ function buildCustomerSnapshot(customer: {
   set("phone", customer.contactMobile);
   return out;
 }
-
 function buildVehicleSnapshot(raw: Record<string, unknown> | null): Record<string, string> {
   if (!raw || typeof raw !== "object") return {};
   const s = (k: string) => shortText(raw[k], `vehicle.${k}`);
@@ -329,9 +304,66 @@ function buildVehicleSnapshot(raw: Record<string, unknown> | null): Record<strin
   }
   return out;
 }
-
 // Persist a financial-year lookup + the full invoice intentionally. Keeps
 // response helpers and DB writes in one place.
+function buildBusinessBranchSnapshot(branch: {
+  name: string | null;
+  code: string | null;
+  addressLine1: string | null;
+  addressLine2: string | null;
+  city: string | null;
+  state: string | null;
+  stateCode: string | null;
+  pincode: string | null;
+  country: string | null;
+  gstin: string | null;
+  phone: string | null;
+  email: string | null;
+} | null): Record<string, string> {
+  if (!branch) return {};
+  const out: Record<string, string> = {};
+  const set = (k: string, v: string | null) => {
+    const s = v ? String(v).trim() : "";
+    if (s) out[k] = s;
+  };
+  set("name", branch.name);
+  set("code", branch.code);
+  set("addressLine1", branch.addressLine1);
+  set("addressLine2", branch.addressLine2);
+  set("city", branch.city);
+  set("state", branch.state);
+  set("stateCode", branch.stateCode);
+  set("pincode", branch.pincode);
+  set("country", branch.country);
+  set("gstin", branch.gstin);
+  set("phone", branch.phone);
+  set("email", branch.email);
+  const address = joinAddress([
+    branch.addressLine1,
+    branch.addressLine2,
+    branch.city,
+    branch.state,
+    branch.pincode,
+  ]);
+  if (address) out["address"] = address;
+  return out;
+}
+function buildCustomerBranchSnapshot(branch: {
+  name: string | null;
+  code: string | null;
+  addressLine1: string | null;
+  addressLine2: string | null;
+  city: string | null;
+  state: string | null;
+  stateCode: string | null;
+  pincode: string | null;
+  country: string | null;
+  gstin: string | null;
+  phone: string | null;
+  email: string | null;
+} | null): Record<string, string> {
+  return buildBusinessBranchSnapshot(branch);
+}
 function toInvoiceJson(i: {
   id: string;
   businessId: string;
@@ -360,6 +392,10 @@ function toInvoiceJson(i: {
   customerSnapshot: unknown;
   companySnapshot: unknown;
   vehicleSnapshot: unknown;
+  sellerBranchId: string | null;
+  customerBranchId: string | null;
+  sellerBranchSnapshot: unknown;
+  customerBranchSnapshot: unknown;
   createdAt: Date;
   updatedAt: Date;
   items?: {
@@ -431,27 +467,23 @@ function toInvoiceJson(i: {
     updatedAt: i.updatedAt.toISOString(),
   };
 }
-
 export type InvoiceJson = ReturnType<typeof toInvoiceJson>;
-
 function normalizeStatus(status: string): InvoiceStatusT {
   if (!(INVOICE_STATUSES as readonly string[]).includes(status)) {
     throw new ValidationError("Invalid invoice status");
   }
   return status as InvoiceStatusT;
 }
-
 function normalizePricingMode(pricingMode: string): PricingModeT {
   if (!(PRICING_MODES as readonly string[]).includes(pricingMode)) {
     throw new ValidationError("Invalid pricing mode. Must be inclusive or exclusive");
   }
   return pricingMode as PricingModeT;
 }
-
 // Conversion reference (sourceDocument.type/id): when creating an invoice from
 // a source quotation or estimate, the source document is updated IN THE SAME
 // TRANSACTION (one-time conversion reference + Accepted status). The estimate /
-// quotation itself is never deleted or otherwise mutated — it stays fully
+// quotation itself is never deleted or otherwise mutated â€” it stays fully
 // renderable. The frontend stores the relationship on the source document, so
 // the created invoice carries no back-reference.
 function normalizeSourceDocument(
@@ -466,14 +498,13 @@ function normalizeSourceDocument(
   }
   return { type, id: validateId(id, "sourceDocument.id is invalid") };
 }
-
 /**
  * Create an invoice in the member's verified business.
  *
  * Atomicity: number allocation and invoice+items insert happen inside ONE
  * transaction. If the transaction fails, the transaction rolls back and the
  * sequence does NOT advance (no gap, no duplicate). This is the strongest
- * policy — better than gap-tolerant allocation — while remaining fully
+ * policy â€” better than gap-tolerant allocation â€” while remaining fully
  * backwards compatible with the existing sequence API.
  */
 export async function createInvoice(
@@ -483,12 +514,10 @@ export async function createInvoice(
   const businessId = validateBusinessId(businessIdInput);
   const ctx = await requireBusinessPermission(businessId, "invoices", "create");
   const business = ctx.business;
-
   const pricingMode = normalizePricingMode(
     str(raw.pricingMode) ?? "inclusive",
   );
   const payload = normalizeInvoicePayload(raw);
-
   // Validate enum-ish values that need the payload.
   const status = normalizeStatus(payload.status);
   // F4: an invoice cannot be born Paid or Cancelled. "Mark as paid" is a real
@@ -500,12 +529,10 @@ export async function createInvoice(
   }
   const fyId = validateId(raw.financialYearId, "financialYearId is required");
   const sourceDocument = normalizeSourceDocument(raw.sourceDocument);
-
   const invoiceDate = payload.invoiceDate;
   if (!invoiceDate) throw new ValidationError("invoiceDate is required");
   const dateObj = new Date(invoiceDate);
   if (Number.isNaN(dateObj.getTime())) throw new ValidationError("invoiceDate is not a valid date");
-
   // Normalize the seller state code from the Business row (own record, not the
   // client form) and the place of supply from the payload. Only numeric codes
   // drive the tax decision.
@@ -515,7 +542,6 @@ export async function createInvoice(
     throw new ValidationError("placeOfSupplyCode must be a 2-digit state code");
   }
   const taxType = resolveTaxType(businessStateCode, placeOfSupplyCode);
-
   // Server-side recomputation of totals. Client totals are ignored.
   const lineTotals = calculateInvoiceTotals(
     payload.items.map((it) => ({
@@ -527,7 +553,6 @@ export async function createInvoice(
     pricingMode,
     taxType,
   );
-
   const subtotal = round2(lineTotals.subtotal);
   const cgst = round2(lineTotals.cgst);
   const sgst = round2(lineTotals.sgst);
@@ -535,20 +560,18 @@ export async function createInvoice(
   const totalTax = round2(lineTotals.totalTax);
   const grandTotal = round2(lineTotals.grandTotal);
   const taxableAmount = round2(lineTotals.subtotal);
-
   // Product ids referenced by the item lines (productId lines pull their
   // snapshot from the product master at create time).
   const productIds = [
     ...new Set(payload.items.map((it) => it.productId).filter((v): v is string => v !== null)),
   ];
-
   // Verify tenant ownership of all referenced masters inside the transaction.
   // Reads are parallelized and the interactive-transaction budget is raised:
   // allocation + insert spans several WAN round-trips on hosted Postgres and
   // the 5s Prisma default would abort long-running (or cold) creates.
   // Verify tenant ownership of all referenced masters (reads).
   // Reads live OUTSIDE the transaction so the transaction connection is held as
-  // briefly as possible (allocation + insert only) — long-lived interactive
+  // briefly as possible (allocation + insert only) â€” long-lived interactive
   // transactions starve the pool under concurrency on hosted Postgres. The
   // allocation + invoice insert remain a single atomic unit; the unique
   // (businessId, invoiceNumber) constraint is the backstop against duplicates.
@@ -583,7 +606,7 @@ export async function createInvoice(
   if (!customer) throw new ResourceNotFoundError("Customer not found");
   if (!fy) throw new ResourceNotFoundError("Financial year not found");
   assertFinancialYearActive(fy);
-  // F11 — date-owned FY authority: derive the FY from the invoice date and
+  // F11 â€” date-owned FY authority: derive the FY from the invoice date and
   // verify it matches the client-supplied financialYearId. Never silently
   // replace the requested year; a mismatch is rejected with a 400.
   {
@@ -619,26 +642,23 @@ export async function createInvoice(
     }
   }
   const productById = Object.fromEntries(found.map((p) => [p.id, p]));
-
   const companySnapshot = buildCompanySnapshot(companyProfileRecord(business));
   const customerSnapshot = buildCustomerSnapshot(customer);
   const vehicleSnapshot = buildVehicleSnapshot(
     payload.vehicle as Record<string, unknown> | null,
   );
-
   const created = await prisma.$transaction(
     async (tx) => {
       // F3: the plan's invoice ceiling is enforced server-side inside this
-      // transaction (business-row lock → rolling-period count → check) BEFORE
+      // transaction (business-row lock â†’ rolling-period count â†’ check) BEFORE
       // the number is allocated and the record inserted.
       await assertCreateAllowed(tx, businessId, "invoices");
-
       // Conversion guard, AUTHORITATIVE and in-transaction.
       //
       // `assertCreateAllowed` above takes an exclusive lock on the Business row,
       // so every other governed create for this business is serialized behind
-      // this transaction. Re-reading the SOURCE document here — after the lock,
-      // inside the same transaction that inserts the invoice — is what makes
+      // this transaction. Re-reading the SOURCE document here â€” after the lock,
+      // inside the same transaction that inserts the invoice â€” is what makes
       // "already converted" a real invariant.
       //
       // The pre-transaction read above is only a fast path: two concurrent
@@ -671,8 +691,7 @@ export async function createInvoice(
           }
         }
       }
-
-      // Stock draw-down — AUTHORITATIVE, server-side, and in the SAME
+      // Stock draw-down â€” AUTHORITATIVE, server-side, and in the SAME
       // transaction as the invoice insert below. Duplicate lines are aggregated
       // and each product is drawn with one conditional UPDATE, so concurrent
       // invoices cannot both take the last unit and stock can never go
@@ -687,7 +706,6 @@ export async function createInvoice(
       if (!drawDown.ok) {
         throw new ValidationError(drawDown.message);
       }
-
       // Number allocation. The server is the ONLY authority for an
       // auto-generated number: it is minted here, inside the same transaction
       // as the insert, from the FY-scoped sequence. A client preview is never
@@ -705,7 +723,6 @@ export async function createInvoice(
         const parsedManual = normalizeManualInvoiceNumber(requested);
         if (!parsedManual.ok) throw new ValidationError(parsedManual.error);
         invoiceNumber = parsedManual.value;
-
         const clash = await tx.invoice.findFirst({
           where: { businessId, invoiceNumber },
           select: { id: true },
@@ -715,7 +732,6 @@ export async function createInvoice(
             `Invoice number "${invoiceNumber}" is already in use in this business`,
           );
         }
-
         // Advance the counter beyond a manually chosen number so the next auto
         // allocation cannot collide with it. Best-effort: a manual number far
         // outside the sequence still cannot be reissued, because the unique
@@ -738,8 +754,28 @@ export async function createInvoice(
           allocated.allocated,
         );
       }
-
-      const invoice = await tx.invoice.create({
+            // Resolve seller (business) branch and customer branch
+      let sellerBranchId: string | null = payload.sellerBranchId || null;
+      let sellerBranchRec: unknown | null = null;
+      if (sellerBranchId) {
+        const sb = await tx.businessBranch.findFirst({ where: { id: sellerBranchId, businessId } });
+        if (!sb || !sb.isActive) throw new ValidationError('Invalid or inactive seller branch');
+        sellerBranchRec = sb;
+      } else {
+        sellerBranchRec = await tx.businessBranch.findFirst({ where: { businessId, isDefault: true, isActive: true } });
+        if (sellerBranchRec && typeof sellerBranchRec === 'object' && sellerBranchRec !== null && 'id' in sellerBranchRec) sellerBranchId = (sellerBranchRec as { id: string }).id;
+      }
+      let customerBranchId: string | null = payload.customerBranchId || null;
+      let cbranch: unknown | null = null;
+      if (customerBranchId) {
+        const cb = await tx.customerBranch.findFirst({ where: { id: customerBranchId, businessId, customerId: customer.id } });
+        if (!cb || !cb.isActive) throw new ValidationError('Invalid or inactive customer branch');
+        cbranch = cb;
+      } else {
+        cbranch = await tx.customerBranch.findFirst({ where: { businessId, customerId: customer.id, isDefault: true, isActive: true } });
+        if (cbranch && typeof cbranch === 'object' && cbranch !== null && 'id' in cbranch) customerBranchId = (cbranch as { id: string }).id;
+      }
+            const invoice = await tx.invoice.create({
       data: {
         businessId,
         financialYearId: fyId,
@@ -760,13 +796,17 @@ export async function createInvoice(
         totalTax,
         grandTotal,
         notes: payload.notes,
-        terms: payload.notesTerms,
+        terms: payload.terms,
         dueDate: payload.dueDate ? new Date(payload.dueDate) : null,
         ewayBillNumber: payload.ewayBillNumber,
         ewayBillDate: payload.ewayBillDate ? new Date(payload.ewayBillDate) : null,
         customerSnapshot: customerSnapshot as Prisma.InputJsonValue,
         companySnapshot: companySnapshot as Prisma.InputJsonValue,
         vehicleSnapshot: vehicleSnapshot as Prisma.InputJsonValue,
+                sellerBranchId: sellerBranchId ?? null,
+        customerBranchId: customerBranchId ?? null,
+        sellerBranchSnapshot: buildBusinessBranchSnapshot(sellerBranchRec as Parameters<typeof buildBusinessBranchSnapshot>[0]) as Prisma.InputJsonValue,
+        customerBranchSnapshot: buildCustomerBranchSnapshot(cbranch as Parameters<typeof buildCustomerBranchSnapshot>[0]) as Prisma.InputJsonValue,
         items: {
           create: payload.items.map((it, idx) => {
             const line = lineTotals.lines[idx];
@@ -793,7 +833,6 @@ export async function createInvoice(
       },
         include: { items: true },
       });
-
       // The conversion marker is written in the SAME transaction as the insert.
       // That is what makes the in-transaction guard above authoritative: the
       // marker becomes visible atomically with the invoice, and is already
@@ -823,22 +862,18 @@ export async function createInvoice(
           },
         });
       }
-
       return invoice;
     },
     { timeout: 30000, maxWait: 30000 },
   );
-
   return toInvoiceJson(created);
 }
-
 /**
  * List invoices for the member's verified business, newest first.
  */
 export async function listInvoices(businessIdInput: unknown) {
   const businessId = validateBusinessId(businessIdInput);
   await requireBusinessPermission(businessId, "invoices", "view");
-
   const rows = await prisma.invoice.findMany({
     where: { businessId },
     orderBy: { invoiceDate: "desc" },
@@ -846,7 +881,6 @@ export async function listInvoices(businessIdInput: unknown) {
   });
   return rows.map(toInvoiceJson);
 }
-
 /**
  * Get one invoice by id within the member's verified business. 404 for
  * other-tenant or nonexistent ids (no disclosure).
@@ -855,7 +889,6 @@ export async function getInvoice(businessIdInput: unknown, idInput: unknown) {
   const businessId = validateBusinessId(businessIdInput);
   const id = validateId(idInput);
   await requireBusinessPermission(businessId, "invoices", "view");
-
   const invoice = await prisma.invoice.findFirst({
     where: { id, businessId },
     include: { items: true },
@@ -863,17 +896,16 @@ export async function getInvoice(businessIdInput: unknown, idInput: unknown) {
   if (!invoice) throw new ResourceNotFoundError("Invoice not found");
   return toInvoiceJson(invoice);
 }
-
 // ---------------------------------------------------------------------------
-// PATCH — the allowed post-creation edits: the invoice NUMBER and the PRODUCT /
+// PATCH â€” the allowed post-creation edits: the invoice NUMBER and the PRODUCT /
 // QUANTITY / PRICE of its lines.
 //
 // An invoice is created-and-frozen EXCEPT for this strict allowlist:
-//   - `invoiceNumber` — the display number, validated by the pure, shared
+//   - `invoiceNumber` â€” the display number, validated by the pure, shared
 //     invoice-number validator, business-scoped unique (database constraint is
 //     the concurrency backstop, P2002 -> 409 DuplicateResourceError), and
 //     applied without touching any other column.
-//   - `items` — a line-for-line replacement of the EXISTING items (same length,
+//   - `items` â€” a line-for-line replacement of the EXISTING items (same length,
 //     same product/custom structure). Each element may change the product
 //     (swap in another product from the tenant's own master), the quantity, or
 //     the price. The HSN/SAC, unit, GST rate and description are NEVER taken
@@ -922,7 +954,6 @@ function normalizeInvoiceUpdateItems(
     const productId = productIdRaw
       ? validateId(productIdRaw, `${prefix}.productId is invalid`)
       : null;
-
     // A line cannot flip between a product-backed line and a custom line; the
     // snapshot fields of a custom line are frozen (only quantity/price change).
     if (Boolean(productId) !== Boolean(prior.productId)) {
@@ -930,7 +961,6 @@ function normalizeInvoiceUpdateItems(
         `${prefix}.productId cannot change whether a line refers to a product; edit the existing ${prior.productId ? "product" : "custom"} line in place instead`,
       );
     }
-
     const quantity = num(item.quantity);
     if (quantity == null || quantity <= 0) {
       throw new ValidationError(`${prefix}.quantity must be greater than 0`);
@@ -938,7 +968,6 @@ function normalizeInvoiceUpdateItems(
     if (quantity > 1_000_000) throw new ValidationError(`${prefix}.quantity is too large`);
     const rate = validateMoney(item.rate, `${prefix}.rate`);
     if (rate > 100_000_000) throw new ValidationError(`${prefix}.rate is too large`);
-
     if (productId == null) {
       return {
         productId: null,
@@ -965,7 +994,6 @@ function normalizeInvoiceUpdateItems(
     };
   });
 }
-
 export async function updateInvoice(
   businessIdInput: unknown,
   idInput: unknown,
@@ -974,18 +1002,15 @@ export async function updateInvoice(
   const businessId = validateBusinessId(businessIdInput);
   const id = validateId(idInput);
   await requireBusinessPermission(businessId, "invoices", "edit");
-
   rejectProtectedKeys(raw, INVOICE_PROTECTED_KEYS);
-
-  // F4 — status is a lifecycle fact, transitioned ONLY through the dedicated
+  // F4 â€” status is a lifecycle fact, transitioned ONLY through the dedicated
   // status endpoint. A forged status on PATCH is rejected outright.
   if (raw.status !== undefined) {
     throw new ValidationError(
       "Invoice status must be changed via the invoice status endpoint",
     );
   }
-
-  // F4 — totals are ALWAYS recomputed server-side by the GST engine; a client can
+  // F4 â€” totals are ALWAYS recomputed server-side by the GST engine; a client can
   // never rewrite the stored financial outcome of an invoice.
   for (const k of INVOICE_TOTAL_KEYS) {
     if (raw[k] !== undefined) {
@@ -994,7 +1019,6 @@ export async function updateInvoice(
       );
     }
   }
-
   // Mass-assignment guard: `invoiceNumber` and `items` are the ONLY fields the
   // client may send on an update. Everything else is a content edit and is
   // rejected (400) instead of being dropped, so callers cannot drift the
@@ -1012,7 +1036,6 @@ export async function updateInvoice(
   if (raw.items !== undefined && !Array.isArray(raw.items)) {
     throw new ValidationError("items must be an array of invoice lines");
   }
-
   // Load the record scoped to the authorized business (404 for foreign/unknown,
   // no existence disclosure). An empty PATCH is a harmless no-op.
   const existing = await prisma.invoice.findFirst({
@@ -1020,18 +1043,15 @@ export async function updateInvoice(
     include: { items: true },
   });
   if (!existing) throw new ResourceNotFoundError("Invoice not found");
-
   const hasNumber = raw.invoiceNumber !== undefined;
   const hasItems = raw.items !== undefined;
   if (!hasNumber && !hasItems) return toInvoiceJson(existing);
-
   let nextNumber = existing.invoiceNumber;
   if (hasNumber) {
     const parsed = normalizeManualInvoiceNumber(raw.invoiceNumber);
     if (!parsed.ok) throw new ValidationError(parsed.error);
     nextNumber = parsed.value;
   }
-
   // Business-scoped uniqueness. The explicit pre-check gives a clear user error
   // for the common sequential-UI case; the database unique constraint on
   // (businessId, invoiceNumber) is the authoritative backstop for the race.
@@ -1046,12 +1066,10 @@ export async function updateInvoice(
       );
     }
   }
-
   // Pure no-op: same number and no items edit -> no write at all.
   if (nextNumber === existing.invoiceNumber && !hasItems) {
     return toInvoiceJson(existing);
   }
-
   // Product/quantity/price edits produce a FULL server-side recomputation of
   // every line total and the invoice totals with the shared GST engine, using
   // the invoice's STORED pricing mode and tax type (both are frozen). The
@@ -1093,7 +1111,6 @@ export async function updateInvoice(
       throw new ResourceNotFoundError("One or more products were not found");
     }
     const productById = new Map(found.map((p) => [p.id, p]));
-
     // Tax settings are frozen: the stored pricing mode and the stored tax type
     // (itself derived at create time from seller state vs place of supply)
     // drive the recalculation. Product GST rates come from the master.
@@ -1101,7 +1118,6 @@ export async function updateInvoice(
     const taxType = String(existing.taxType || "intrastate") as ReturnType<
       typeof resolveTaxType
     >;
-
     const lines = normalizedItems.map((it) => {
       if (!it.productId) {
         return { ...it };
@@ -1119,7 +1135,6 @@ export async function updateInvoice(
         gstRate: Number(prod.gstRate),
       };
     });
-
     const lineTotals = calculateInvoiceTotals(
       lines.map((it) => ({
         quantity: it.quantity,
@@ -1129,7 +1144,6 @@ export async function updateInvoice(
       pricingMode,
       taxType,
     );
-
     const createRows = lines.map((it, idx) => {
       const line = lineTotals.lines[idx];
       return {
@@ -1150,7 +1164,6 @@ export async function updateInvoice(
         totalAmount: line.totalAmount,
       };
     });
-
     itemEdit = {
       createRows,
       subtotal: round2(lineTotals.subtotal),
@@ -1162,7 +1175,6 @@ export async function updateInvoice(
       grandTotal: round2(lineTotals.grandTotal),
     };
   }
-
   try {
     const updated = await prisma.$transaction(
       async (tx) => {
@@ -1189,7 +1201,7 @@ export async function updateInvoice(
         return tx.invoice.update({
           where: { id },
           // Strict allowlist: the update data is built ONLY from the validated
-          // number and the recomputed items — never a spread of the request body.
+          // number and the recomputed items â€” never a spread of the request body.
           data,
           include: { items: true },
         });
@@ -1209,9 +1221,8 @@ export async function updateInvoice(
     throw err;
   }
 }
-
 // ---------------------------------------------------------------------------
-// PATCH .../status — the ONLY server-side lifecycle path that changes invoice
+// PATCH .../status â€” the ONLY server-side lifecycle path that changes invoice
 // status (F4). The browser can never write the status field directly:
 //
 //   Draft    -> Pending     (issue)
@@ -1225,7 +1236,7 @@ export async function updateInvoice(
 //   Cancelled-> (terminal)  no transitions
 //
 // Transitions are server-authoritative: an allowed edge only ever moves the
-// status FORWARD on the lifecycle and requires `invoices.edit` — the same gate
+// status FORWARD on the lifecycle and requires `invoices.edit` â€” the same gate
 // that guards editing any invoice. Unpermitted edges are a 409 (state conflict).
 // ---------------------------------------------------------------------------
 // The matrix itself is imported from the shared, dependency-free module so the
@@ -1233,7 +1244,6 @@ export async function updateInvoice(
 // cannot drift. Its VALUES are unchanged from the previous local literal.
 const INVOICE_STATUS_TRANSITIONS: Record<string, readonly string[]> =
   SHARED_INVOICE_STATUS_TRANSITIONS;
-
 export async function transitionInvoiceStatus(
   businessIdInput: unknown,
   idInput: unknown,
@@ -1242,33 +1252,27 @@ export async function transitionInvoiceStatus(
   const businessId = validateBusinessId(businessIdInput);
   const id = validateId(idInput);
   await requireBusinessPermission(businessId, "invoices", "edit");
-
   const target = normalizeStatus(str(requestedStatus) ?? "");
-
   const existing = await prisma.invoice.findFirst({
     where: { id, businessId },
     select: { id: true, status: true },
   });
   if (!existing) throw new ResourceNotFoundError("Invoice not found");
-
   const allowed = INVOICE_STATUS_TRANSITIONS[existing.status];
   if (!allowed.includes(target)) {
     throw new ConflictError(
       `Invoice cannot transition from ${existing.status} to ${target}`,
     );
   }
-
   const updated = await prisma.invoice.update({
     where: { id },
     data: { status: target },
     include: { items: true },
   });
-
   return toInvoiceJson(updated);
 }
-
 // ---------------------------------------------------------------------------
-// DELETE — NEVER. Invoices are accounting records and are not deletable in
+// DELETE â€” NEVER. Invoices are accounting records and are not deletable in
 // ANY status, by ANY user, through ANY API.
 //
 // This supersedes the earlier policy, which permitted physical removal of a
@@ -1283,14 +1287,13 @@ export async function transitionInvoiceStatus(
 // erasing the row.
 //
 // Authorization is still evaluated FIRST, so an unauthenticated caller gets
-// 401 and a caller without `invoices.delete` on the business gets 403 — the
+// 401 and a caller without `invoices.delete` on the business gets 403 â€” the
 // same as before. Only an authorized caller reaches the 409.
 // ---------------------------------------------------------------------------
 export async function deleteInvoice(businessIdInput: unknown, idInput: unknown) {
   const businessId = validateBusinessId(businessIdInput);
   validateId(idInput);
   await requireBusinessPermission(businessId, "invoices", "delete");
-
   throw new ConflictError(
     "Invoices cannot be deleted. Correct the invoice with its status (for example, cancel it) instead.",
   );
