@@ -27,7 +27,12 @@
     "test:doc-lifecycle-rules": "tsx --conditions react-server src/__tests__/document-lifecycle-rules.test.ts",
     "test:company-snapshot-signature": "tsx --conditions react-server src/__tests__/company-snapshot-signature.test.ts",
     "test:directory-feature-entitlement": "tsx --conditions react-server src/__tests__/directory-feature-entitlement.test.ts",
-    "test:resend-webhook-config": "tsx --conditions react-server src/__tests__/resend-webhook-config.test.ts"
+    "test:resend-webhook-config": "tsx --conditions react-server src/__tests__/resend-webhook-config.test.ts",
+    "test:dev-db-guard": "tsx src/__tests__/dev-database-guard.test.ts",
+    "test:team-invite-core": "tsx src/__tests__/team-invitation-core.test.ts",
+    "test:team-invite": "tsx src/__tests__/team-invitation-lifecycle.test.ts",
+    "test:team-audit-core": "tsx src/__tests__/team-audit-core.test.ts",
+    "test:team-audit": "tsx src/__tests__/team-audit-trail.test.ts"
   },
   "dependencies": {
     "@better-auth/prisma-adapter": "^1.7.2",

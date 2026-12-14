@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { isValidEmail, EMAIL_INVALID_MESSAGE } from "@/lib/auth/email-validation";
+import { postAuthRedirect } from "@/lib/auth/safe-redirect";
 import { googleButtonVisible } from "@/lib/auth/oauth-config";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -15,7 +16,16 @@ import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
 const googleEnabled = googleButtonVisible(process.env.NEXT_PUBLIC_GOOGLE_OAUTH_ENABLED);
 
 export default function SignupPage() {
+  return (
+    <Suspense fallback={null}>
+      <SignupForm />
+    </Suspense>
+  );
+}
+
+function SignupForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { createAccount, isAuthenticated } = useAuth();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -25,6 +35,11 @@ export default function SignupPage() {
   const [error, setError] = useState("");
   const [consent, setConsent] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // An emailed team invitation sends a brand-new recipient here with
+  // `?next=<invitation page>`; validated as a same-origin relative path so it
+  // cannot become an open redirect (src/lib/auth/safe-redirect.ts).
+  const next = postAuthRedirect(searchParams?.get("next"));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,8 +73,9 @@ export default function SignupPage() {
     }
     // Route through the home page, which sends a fresh account into the
     // onboarding wizard only once Providers confirms the server has no business
-    // for it yet — never on a stale client snapshot.
-    router.replace("/");
+    // for it yet — never on a stale client snapshot. An invitation `next` target
+    // is honoured instead so the recipient lands back on the accept page.
+    router.replace(next);
   };
 
   return (
@@ -167,7 +183,10 @@ export default function SignupPage() {
 
           <p className="mt-4 text-center text-xs text-outline">
             Already have an account?{" "}
-            <Link href="/login" className="font-semibold text-primary hover:underline">
+              <Link
+                href={next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`}
+                className="font-semibold text-primary hover:underline"
+              >
               Log in
             </Link>
           </p>

@@ -3,7 +3,7 @@
 // PLAN CATALOG PRINCIPLE:
 //   src/lib/plans.ts (PLAN_CATALOG) remains the product-definition source of
 //   truth. `plan_catalog` is its persistent, server-side mirror — the backing
-//   data for billing APIs. Plan IDs are stable (base | business | enterprise)
+//   data for billing APIs. Plan IDs are stable (base | business)
 //   and are NEVER renamed. This module must not invent a second catalog.
 //
 // SAFETY:

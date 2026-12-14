@@ -144,7 +144,7 @@ export const ListMyBusiness: React.FC = () => {
 
   const handleSave = async () => {
     if (!entitlement.allowed) {
-      setError("You need an active paid plan (Business or Enterprise) to list your business.");
+      setError("You need an active paid plan (Full Access) to list your business.");
       return;
     }
     if (!activeBusinessId) {
@@ -167,7 +167,7 @@ export const ListMyBusiness: React.FC = () => {
 
   const handleSubmit = async () => {
     if (!entitlement.allowed) {
-      setError("You need an active paid plan (Business or Enterprise) to publish a listing.");
+      setError("You need an active paid plan (Full Access) to publish a listing.");
       return;
     }
     if (!activeBusinessId) {
@@ -238,7 +238,7 @@ export const ListMyBusiness: React.FC = () => {
             <div className="text-xs">
               <div className="font-semibold">Listing requires a paid plan</div>
               <div className="mt-0.5 text-amber-800/80">
-                The Business Network is included with the Business and Enterprise plans.
+                The Business Network is included with the Full Access plan.
                 Upgrade to publish your business listing.
               </div>
             </div>

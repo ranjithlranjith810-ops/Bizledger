@@ -212,10 +212,8 @@ export function limitLabel(limit: number | "Unlimited"): string {
 
 export function planIdLabel(id: SubscriptionPlanId | null): string {
   return id === "base"
-    ? "Base"
+    ? "Free"
     : id === "business"
-    ? "Business"
-    : id === "enterprise"
-    ? "Enterprise"
+    ? "Full Access"
     : "";
 }

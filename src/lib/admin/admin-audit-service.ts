@@ -49,6 +49,7 @@ import { prisma } from "@/lib/prisma";
 import { requirePlatformAdminRole } from "@/lib/admin/admin-auth";
 import { ValidationError } from "@/lib/business/api-error";
 import { ADMIN_LIST_MAX_ROWS } from "@/lib/admin/admin-list-bounds";
+import { sanitizeSnapshot } from "@/lib/audit/sanitize-audit-json";
 
 // J-1: the DENIAL counterpart to writePlatformAdminLog lives in its own module
 // (it cannot live here without an import cycle, since admin-auth imports it and
@@ -75,49 +76,15 @@ export const MAX_REASON_LENGTH = 500;
 // specific mutation (Phase 8F keeps this service structure-only).
 const ACTION_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
 
-// Defensive sanitizer for before/after snapshots: values that look like
-// credentials are stripped BEFORE they reach the DB (and again on read, as
-// defense in depth). Never store passwords/tokens/secrets in the audit trail.
-const SENSITIVE_KEY_PATTERN =
-  /password|secret|token|authorization|cookie|apikey|private.?key|credential|digest/i;
-
-const MAX_SANITIZE_DEPTH = 20;
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isSensitiveKey(key: string): boolean {
-  return SENSITIVE_KEY_PATTERN.test(key);
-}
-
-/**
- * Recursively strips credential-like keys from a snapshot. Unknown values
- * (functions/symbols) are dropped; cycles are bounded by MAX_SANITIZE_DEPTH.
- */
-export function sanitizeSnapshot<T extends Prisma.InputJsonValue | null | undefined>(
-  value: T,
-  depth = 0,
-): Prisma.InputJsonValue | null {
-  if (value === null || value === undefined) return null;
-  if (depth >= MAX_SANITIZE_DEPTH) return null;
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeSnapshot(item as Prisma.InputJsonValue, depth + 1));
-  }
-  if (isPlainObject(value)) {
-    const out: Record<string, Prisma.InputJsonValue> = {};
-    for (const [key, child] of Object.entries(value)) {
-      if (isSensitiveKey(key)) continue;
-      out[key] = sanitizeSnapshot(child as Prisma.InputJsonValue, depth + 1) as Prisma.InputJsonValue;
-    }
-    return out;
-  }
-  const t = typeof value;
-  if (t === "string" || t === "number" || t === "boolean") {
-    return value as Prisma.InputJsonValue;
-  }
-  return null;
-}
+// The credential-stripping rule now lives in one shared module, because the
+// tenant/team audit trail strips with the identical rule and a second copy would
+// drift. Re-exported here so this module remains the discoverable home of the
+// platform_admin_log write path, exactly as before.
+export {
+  sanitizeSnapshot,
+  SENSITIVE_KEY_PATTERN,
+  MAX_SANITIZE_DEPTH,
+} from "@/lib/audit/sanitize-audit-json";
 
 function validateInput(input: PlatformAdminLogInput): void {
   if (typeof input.action !== "string" || !ACTION_PATTERN.test(input.action)) {

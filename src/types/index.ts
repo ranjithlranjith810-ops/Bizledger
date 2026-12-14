@@ -64,7 +64,7 @@ export type TeamRole = 'Owner' | 'Manager' | 'Accountant' | 'Staff';
 export type TeamStatus = 'Active' | 'Pending Invitation' | 'Inactive';
 
 // Plan ids are opaque, platform-assigned identifiers. The shipped catalog uses
-// 'base' | 'business' | 'enterprise', but admin-created plans carry arbitrary
+// 'base' | 'business', but admin-created plans carry arbitrary
 // server-generated ids (the customer UI must never reject them at the type
 // level â€” the DB-driven catalog is the source of truth).
 export type SubscriptionPlanId = string;
@@ -160,6 +160,73 @@ export interface InvoiceItem {
   totalAmount: number;
 }
 
+/**
+ * Historical seller/customer branch values copied onto an invoice when it is
+ * issued. Every field is optional because invoices created before branch
+ * support (or without a resolved branch) carry no snapshot at all.
+ */
+export interface BranchSnapshot {
+  name?: string;
+  code?: string;
+  addressLine1?: string;
+  addressLine2?: string;
+  city?: string;
+  state?: string;
+  stateCode?: string;
+  pincode?: string;
+  country?: string;
+  gstin?: string;
+  phone?: string;
+  email?: string;
+  /** Pre-joined display address written by the invoice snapshot builder. */
+  address?: string;
+}
+
+/**
+ * A customer "ship-to" branch: an additional delivery/billing location for a
+ * customer account. Branches are owned by a business (tenant) and referenced by
+ * invoices via RESTRICT, so they are deactivated rather than hard-deleted.
+ */
+export interface CustomerBranch {
+  id: string;
+  businessId: string;
+  customerId: string;
+  name: string;
+  code?: string | null;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  city?: string | null;
+  state?: string | null;
+  stateCode?: string | null;
+  pincode?: string | null;
+  country?: string | null;
+  gstin?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  isActive: boolean;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Writable fields for creating/updating a customer branch. */
+export interface CustomerBranchInput {
+  name: string;
+  code?: string;
+  addressLine1?: string;
+  addressLine2?: string;
+  city?: string;
+  state?: string;
+  stateCode?: string;
+  pincode?: string;
+  country?: string;
+  gstin?: string;
+  phone?: string;
+  email?: string;
+  isActive?: boolean;
+  isDefault?: boolean;
+}
+
 export interface Invoice {
   id: string;
   invoiceNumber: string;
@@ -168,6 +235,12 @@ export interface Invoice {
   customerGstin?: string;
   customerAddress?: string;
   customerPhone?: string;
+  // Issuing/ship-to branches as captured when the invoice was issued. These
+  // are SNAPSHOTS; rendering must never re-read the live branch tables.
+  sellerBranchId?: string;
+  customerBranchId?: string;
+  sellerBranch?: BranchSnapshot;
+  customerBranch?: BranchSnapshot;
   date: string;
   dueDate: string;
   placeOfSupply?: string;
@@ -414,7 +487,7 @@ export interface SubscriptionPlan {
   popular?: boolean;
   features: string[];
   // Whether the Business Network (public directory) is included for this plan.
-  // Base = false (feature-gated to paid plans); Business/Enterprise = true.
+  // Base = false (feature-gated to paid plans); Full Access = true.
   // The numeric ceiling for published listings lives in limits.directoryListings
   // (0 => not included; >0 or "Unlimited" => included). The entitlement engine
   // reads limits.directoryListings as the single source of truth for access.

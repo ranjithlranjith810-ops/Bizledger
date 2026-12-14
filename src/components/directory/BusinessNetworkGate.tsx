@@ -29,8 +29,8 @@ export const BusinessNetworkGate: React.FC<{
           </h2>
           <p className="text-white/80 text-xs max-w-xl mx-auto mt-2 leading-relaxed">
             The public business directory — discovering and connecting with
-            vetted businesses across India — is included with the Business and
-            Enterprise plans.
+            vetted businesses across India — is included with the Full Access
+            plan.
           </p>
         </div>
         <div className="px-6 py-6 flex flex-col sm:flex-row items-center justify-center gap-3">

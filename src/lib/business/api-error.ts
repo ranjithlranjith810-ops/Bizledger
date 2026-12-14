@@ -72,6 +72,20 @@ export class ConflictError extends Error {
 }
 
 /**
+ * A resource that once existed but whose validity window has closed: an expired,
+ * revoked, or already-consumed invitation token. Mapped to 410 Gone, which is
+ * distinct from 404 because the caller legitimately holds the identifier and
+ * needs to know it will never become valid again. The message never discloses
+ * WHICH condition applied to a token the caller does not own.
+ */
+export class GoneError extends Error {
+  constructor(message = "This link is no longer valid") {
+    super(message);
+    this.name = "GoneError";
+  }
+}
+
+/**
  * Rate limit exceeded for a protected route. Mapped to 429 with a sanitized
  * body (no bucket/limit internals disclosed).
  */
@@ -122,9 +136,12 @@ export function handleApiError(error: unknown) {
   if (error instanceof ProfileValidationError) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
-  if (error instanceof ConflictError) {
-    return NextResponse.json({ error: error.message }, { status: 409 });
-  }
+    if (error instanceof ConflictError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
+    if (error instanceof GoneError) {
+      return NextResponse.json({ error: error.message }, { status: 410 });
+    }
   if (error instanceof RateLimitExceededError) {
     return NextResponse.json({ error: error.message }, { status: 429 });
   }

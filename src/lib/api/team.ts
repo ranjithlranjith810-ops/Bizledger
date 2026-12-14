@@ -88,11 +88,28 @@ export function fromBackendMember(m: TeamMemberBackendJson): TeamMember {
   };
 }
 
-export const teamApi = {
-  list: (businessId: string) =>
-    http.get<{ members: TeamMemberBackendJson[] }>("/api/team", { businessId }),
-  invite: (businessId: string, input: TeamInviteInput) =>
-    http.post<{ member: TeamMemberBackendJson }>("/api/team/invite", input, { businessId }),
-  remove: (businessId: string, memberId: string) =>
-    http.del<{ id: string }>(`/api/team/${memberId}`, { businessId }),
-};
+  export interface TeamInvitationPreview {
+    email: string;
+    businessName: string;
+    inviterName: string;
+    role: string;
+    expiresAt: string;
+    status: string;
+  }
+
+  export const teamApi = {
+    list: (businessId: string) =>
+      http.get<{ members: TeamMemberBackendJson[] }>("/api/team", { businessId }),
+    invite: (businessId: string, input: TeamInviteInput) =>
+      http.post<{ member: TeamMemberBackendJson }>("/api/team/invite", input, { businessId }),
+    remove: (businessId: string, memberId: string) =>
+      http.del<{ id: string }>(`/api/team/${memberId}`, { businessId }),
+    /** Read-only. Renders what is being offered; never consumes the token. */
+    previewInvitation: (token: string) =>
+      http.get<{ invitation: TeamInvitationPreview }>(
+        `/api/team/invite/accept?token=${encodeURIComponent(token)}`,
+      ),
+    /** The canonical acceptance transition. Consumes the token. */
+    acceptInvitation: (token: string) =>
+      http.post<{ member: TeamMemberBackendJson }>("/api/team/invite/accept", { token }),
+  };

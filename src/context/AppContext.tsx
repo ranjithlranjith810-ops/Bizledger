@@ -508,10 +508,8 @@ export const AppProvider: React.FC<{
     const planId: SubscriptionPlan["id"] | null =
       legacy === "starter" || legacy === "base"
         ? "base"
-        : legacy === "pro" || legacy === "business"
+        : legacy === "pro" || legacy === "business" || legacy === "enterprise"
         ? "business"
-        : legacy === "enterprise"
-        ? "enterprise"
         : null;
     if (planId) {
       const plan = SUBSCRIPTION_PLANS.find((p) => p.id === planId);

@@ -74,16 +74,17 @@ export const TeamMembersList: React.FC = () => {
     }
   };
 
-  const handleResendInvite = (member: TeamMember) => {
-    // No resend endpoint exists (email delivery is deferred server-side and a
-    // fresh invite for an existing member is a 409). Surface the truth instead
-    // of a fabricated "Invitation Resent" success toast.
-    addNotification({
-      type: "info",
-      title: "Invitation pending",
-      message: `${member.email} is awaiting acceptance. Invitation delivery is not yet enabled, so there is no re-send action.`,
-    });
-  };
+    const handleResendInvite = (member: TeamMember) => {
+      // Invitations are delivered by email now (a single-use link that expires
+      // after 7 days), but re-sending is not implemented: a second invite for an
+      // address that already has an open invitation is a 409, by design. Surface
+      // the truth instead of a fabricated "Invitation Resent" success toast.
+      addNotification({
+        type: "info",
+        title: "Invitation pending",
+        message: `${member.email} has been emailed an invitation link. It expires in 7 days and can only be used once.`,
+      });
+    };
 
   return (
     <div className="space-y-6">

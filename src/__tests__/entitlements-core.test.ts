@@ -125,7 +125,7 @@ function testPlanFromRow() {
 
   const biz = planFromCatalogRow(catRow({ id: "business", limits: { invoicesPerMonth: "Unlimited" } }));
   check("L5 business canonical keeps DB Unlimited + fallback rest",
-    biz.plan.limits.invoicesPerMonth === "Unlimited" && biz.plan.limits.customers === 150 && biz.plan.limits.teamMembers === 3);
+    biz.plan.limits.invoicesPerMonth === "Unlimited" && biz.plan.limits.customers === "Unlimited" && biz.plan.limits.teamMembers === "Unlimited");
   check("L5a business document limits mirror the invoice ceiling exactly (Unlimited)",
     biz.plan.limits.estimatesPerMonth === "Unlimited" &&
       biz.plan.limits.quotationsPerMonth === "Unlimited" &&

@@ -26,7 +26,8 @@ export interface RateLimitDecision {
  * security tests and the routes read the same numbers.
  */
 export const APP_RATE_LIMITS = {
-  "team-invite": { window: 60, max: 10 },
+    "team-invite": { window: 60, max: 10 },
+    "team-invite-accept": { window: 300, max: 20 },
   "expense-approve": { window: 60, max: 30 },
   "invoice-status": { window: 60, max: 60 },
   "estimate-status": { window: 60, max: 60 },

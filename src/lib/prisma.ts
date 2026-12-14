@@ -12,12 +12,18 @@
 
 import { PrismaClient } from "@/generated/prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { assertDevDatabaseAllowed } from "@/lib/dev-database-guard";
 
 const globalForPrisma = globalThis as unknown as {
   prisma?: PrismaClient;
 };
 
 function createClient(): PrismaClient {
+  // Fail closed BEFORE the adapter (and therefore any socket) exists. In
+  // development this refuses a remote DATABASE_URL unless the developer opted
+  // in, so `next dev` can no longer fall back to .env.local and write to the
+  // hosted database. Inert in production. See ./dev-database-guard.ts.
+  assertDevDatabaseAllowed();
   return new PrismaClient({
     adapter: new PrismaPg({
       connectionString: process.env.DATABASE_URL as string,

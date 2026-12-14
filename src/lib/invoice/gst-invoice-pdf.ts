@@ -109,15 +109,6 @@ function wrap(
 }
 
 
-function getFromSnapshot(snap: any, keys: string[]): string | null {
-  if (!snap || typeof snap !== 'object') return null;
-  for (const k of keys) {
-    const v = (snap as any)[k];
-    if (v) return String(v);
-  }
-  return null;
-}
-
 interface Surface {
   page: PDFPage;
   y: number;
@@ -294,18 +285,48 @@ export async function renderGstInvoicePdf(
   // though a portrait artwork renders far narrower than the box.
   const logoSize = 57;
   const companyName = pdfSafe(company.companyName) || "Your Business";
-  const supplierAddress = [company.streetAddress]
-    .filter(Boolean)
-    .join(", ");
-  const supplierCityState = [company.city, company.state, company.pincode]
-    .filter(Boolean)
-    .join(", ");
+  // Seller branch snapshot (place of business that issued the invoice). Values
+  // come ONLY from the stored snapshot: rendering never re-reads the live
+  // branch row, so a later rename/deactivation cannot rewrite history.
+  const sellerBranch =
+    invoice.sellerBranch && Object.keys(invoice.sellerBranch).length > 0
+      ? invoice.sellerBranch
+      : undefined;
+  const sellerBranchName = sellerBranch?.name ? pdfSafe(sellerBranch.name) : "";
+  const sellerBranchAddress = sellerBranch
+    ? [
+        sellerBranch.address ||
+          [sellerBranch.addressLine1, sellerBranch.addressLine2]
+            .filter(Boolean)
+            .join(", "),
+        [sellerBranch.city, sellerBranch.state, sellerBranch.pincode]
+          .filter(Boolean)
+          .join(", "),
+      ]
+        .filter(Boolean)
+        .join(", ")
+    : "";
+  const supplierAddress = sellerBranch
+    ? sellerBranchAddress
+    : [company.streetAddress].filter(Boolean).join(", ");
+  const supplierCityState = sellerBranch
+    ? ""
+    : [company.city, company.state, company.pincode].filter(Boolean).join(", ");
+  const supplierGstin = sellerBranch?.gstin
+    ? pdfSafe(sellerBranch.gstin)
+    : company.gstin;
 
-  // Number of the supplier text lines the header will render (address, city/
-  // state, GSTIN, PAN) — drives the deterministic header-box height the logo is
-  // capped against, exactly as the draw loop below measures it.
-  const headerLineCount = [supplierAddress, supplierCityState, company.gstin, company.pan]
-    .filter(Boolean).length;
+  // Number of the supplier text lines the header will render (branch name,
+  // address, city/state, GSTIN, PAN) — drives the deterministic header-box
+  // height the logo is capped against, exactly as the draw loop below measures
+  // it.
+  const headerLineCount = [
+    sellerBranchName,
+    supplierAddress,
+    supplierCityState,
+    supplierGstin,
+    company.pan,
+  ].filter(Boolean).length;
   const headerBoxH = Math.max(24 + 13 * headerLineCount, 4);
 
   // Actual contain-fit artwork size, computed BEFORE the text is placed so the
@@ -326,6 +347,10 @@ export async function renderGstInvoicePdf(
   const nameX = logo ? MARGIN + logoW + 8 : MARGIN;
   put(nameX, headerTop - 4, companyName, bold, 12.5, INK);
   let sline = headerTop - 20;
+  if (sellerBranchName) {
+    put(nameX, sline, sellerBranchName, regular, 8.5, INK);
+    sline -= 13;
+  }
   if (supplierAddress) {
     put(nameX, sline, pdfSafe(supplierAddress), regular, 8.5, MUTED);
     sline -= 13;
@@ -334,11 +359,11 @@ export async function renderGstInvoicePdf(
     put(nameX, sline, pdfSafe(supplierCityState), regular, 8.5, MUTED);
     sline -= 13;
   }
-  if (company.gstin) {
+  if (supplierGstin) {
     put(
       nameX,
       sline,
-      `GSTIN: ${pdfSafe(company.gstin)}`,
+      `GSTIN: ${pdfSafe(supplierGstin)}`,
       regular,
       8.5,
       MUTED
@@ -405,20 +430,47 @@ export async function renderGstInvoicePdf(
   // ── Bill To ────────────────────────────────────────────────────────────
   const billToWidth = CONTENT_W;
   const billToLines: { text: string; font: PDFFont; size: number; color: RGB }[] = [];
+  // Customer branch (ship-to) snapshot, again used verbatim from the invoice.
+  const customerBranch =
+    invoice.customerBranch && Object.keys(invoice.customerBranch).length > 0
+      ? invoice.customerBranch
+      : undefined;
   billToLines.push({
     text: invoice.customerName || "Customer",
     font: bold,
     size: 10.5,
     color: INK,
   });
-  if (invoice.customerAddress) {
-    for (const ln of wrap(invoice.customerAddress, regular, 8.5, 250)) {
+  if (customerBranch?.name) {
+    billToLines.push({
+      text: `Branch: ${customerBranch.name}`,
+      font: bold,
+      size: 9,
+      color: INK,
+    });
+  }
+  const billToAddress = customerBranch
+    ? [
+        customerBranch.address ||
+          [customerBranch.addressLine1, customerBranch.addressLine2]
+            .filter(Boolean)
+            .join(", "),
+        [customerBranch.city, customerBranch.state, customerBranch.pincode]
+          .filter(Boolean)
+          .join(", "),
+      ]
+        .filter(Boolean)
+        .join(", ")
+    : invoice.customerAddress;
+  if (billToAddress) {
+    for (const ln of wrap(billToAddress, regular, 8.5, 250)) {
       billToLines.push({ text: ln, font: regular, size: 8.5, color: MUTED });
     }
   }
-  if (invoice.customerPhone) {
+  const customerContact = customerBranch?.phone || invoice.customerPhone;
+  if (customerContact) {
     billToLines.push({
-      text: `Contact: ${invoice.customerPhone}`,
+      text: `Contact: ${customerContact}`,
       font: regular,
       size: 8.5,
       color: MUTED,
@@ -430,7 +482,10 @@ export async function renderGstInvoicePdf(
   }[] = [
     {
       label: "CUSTOMER GSTIN",
-      value: invoice.customerGstin ? pdfSafe(invoice.customerGstin) : "—",
+      value:
+        customerBranch?.gstin || invoice.customerGstin
+          ? pdfSafe(customerBranch?.gstin || invoice.customerGstin)
+          : "—",
     },
     {
       label: "STATE / CODE",
@@ -820,3 +875,4 @@ function formatNum(value: number | undefined | null): string {
   if (!Number.isFinite(n)) return "0";
   return Number.isInteger(n) ? String(n) : n.toFixed(2);
 }
+

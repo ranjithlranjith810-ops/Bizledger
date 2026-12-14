@@ -2,7 +2,7 @@
 
 import { http } from "@/lib/api-client";
 import { localDateString } from "@/lib/dates";
-import type { Invoice, CompanyProfile, PricingMode } from "@/types";
+import type { Invoice, CompanyProfile, PricingMode, BranchSnapshot } from "@/types";
 
 export interface InvoiceBackendItemInput {
   productId?: string;
@@ -87,6 +87,10 @@ export interface InvoiceBackendJson {
   customer: Record<string, string> | null;
   company: Record<string, string> | null;
   vehicle: Record<string, string> | null;
+  sellerBranchId: string | null;
+  customerBranchId: string | null;
+  sellerBranch: Record<string, string> | null;
+  customerBranch: Record<string, string> | null;
   items: InvoiceBackendItem[];
   createdAt: string;
   updatedAt: string;
@@ -138,6 +142,24 @@ export function toBackendInput(
   };
 }
 
+/**
+ * Copy a stored branch snapshot into the client type without inventing values.
+ * Absent/empty snapshots stay `undefined` so pre-branch invoices render exactly
+ * as they did before branch support.
+ */
+function toBranchSnapshot(
+  value: Record<string, string> | null | undefined,
+): BranchSnapshot | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const out: BranchSnapshot = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (typeof raw === "string" && raw.trim() !== "") {
+      (out as Record<string, string>)[key] = raw;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /** Backend InvoiceJson -> frontend Invoice shape. */
 export function fromBackendInvoice(inv: InvoiceBackendJson): Invoice {
   const cust = (inv.customer ?? {}) as Record<string, string>;
@@ -150,6 +172,10 @@ export function fromBackendInvoice(inv: InvoiceBackendJson): Invoice {
     customerGstin: cust.gstin,
     customerAddress: cust.address,
     customerPhone: cust.phone,
+    sellerBranchId: inv.sellerBranchId ?? undefined,
+    customerBranchId: inv.customerBranchId ?? undefined,
+    sellerBranch: toBranchSnapshot(inv.sellerBranch),
+    customerBranch: toBranchSnapshot(inv.customerBranch),
     date: (inv.invoiceDate || "").split("T")[0],
     dueDate: inv.dueDate ? inv.dueDate.split("T")[0] : "",
     placeOfSupply: inv.placeOfSupply ?? undefined,

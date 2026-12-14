@@ -492,7 +492,7 @@ export async function saveMyDirectoryProfile(businessIdInput: unknown, raw: Reco
  * when the effective plan allows ZERO directory listings and the profile is not
  * already live (Free plan → 403 ENTITLEMENT_LIMIT). Resubmitting an existing
  * live/ever-listed profile is allowed on any plan that grants >=1 listing
- * (Business/Enterprise) — the single-profile uniqueness constraint is the hard
+ * (paid plans) — the single-profile uniqueness constraint is the hard
  * upper bound, so a business can never hold more listings than it is granted.
  */
 export async function submitMyDirectoryProfile(businessIdInput: unknown) {

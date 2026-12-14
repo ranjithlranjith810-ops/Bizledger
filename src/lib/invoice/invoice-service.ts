@@ -445,6 +445,13 @@ function toInvoiceJson(i: {
     customer: i.customerSnapshot,
     company: i.companySnapshot,
     vehicle: i.vehicleSnapshot,
+    // Historical branch data is returned from the STORED snapshot only. The
+    // API never joins the live branch rows here, so an invoice keeps showing
+    // the branch as it was when issued even after it is renamed/deactivated.
+    sellerBranchId: i.sellerBranchId,
+    customerBranchId: i.customerBranchId,
+    sellerBranch: i.sellerBranchSnapshot,
+    customerBranch: i.customerBranchSnapshot,
     items: (i.items ?? []).map((it) => ({
       id: it.id,
       productId: it.productId,

@@ -9,10 +9,10 @@ const SECTIONS = [
   {
     heading: "2. Eligibility & access",
     items: [
-      "The Business Network is a PAID feature included with the Business and Enterprise plans.",
-      "The Base (free) plan does not include directory access.",
+      "The Business Network is a PAID feature included with the Full Access plan.",
+      "The Free plan does not include directory access.",
       "You must have an active paid subscription to create, edit, or publish a listing.",
-      "One directory listing is available per account.",
+      "Unlimited directory listings are available on the Full Access plan.",
     ],
   },
   {

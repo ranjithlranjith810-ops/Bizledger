@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { isValidEmail, EMAIL_INVALID_MESSAGE } from "@/lib/auth/email-validation";
+import { postAuthRedirect } from "@/lib/auth/safe-redirect";
 import { googleButtonVisible } from "@/lib/auth/oauth-config";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -16,13 +17,25 @@ import { Icon } from "../../components/ui/Icon";
 const googleEnabled = googleButtonVisible(process.env.NEXT_PUBLIC_GOOGLE_OAUTH_ENABLED);
 
 export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginForm />
+    </Suspense>
+  );
+}
+
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { login, account } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  // Validated once here so the submit handler and the "Create an account" link
+  // agree on the destination.
+  const next = postAuthRedirect(searchParams?.get("next"));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,11 +55,17 @@ export default function LoginPage() {
       setError(result.error);
       return;
     }
-    // Route through the home page, which decides the destination from the
-    // SERVER-CONFIRMED business resolution (Providers) rather than a snapshot
-    // taken before the session settles — so an existing onboarded user is never
-    // sent into the onboarding wizard on a stale `onboarding.completed`.
-    router.replace("/");
+      // Route through the home page, which decides the destination from the
+      // SERVER-CONFIRMED business resolution (Providers) rather than a snapshot
+      // taken before the session settles �?" so an existing onboarded user is never
+      // sent into the onboarding wizard on a stale `onboarding.completed`.
+      //
+      // Exception: an emailed team invitation sends the recipient here with
+      // `?next=<invitation page>`. That destination is only honoured when it is a
+      // same-origin relative path (see src/lib/auth/safe-redirect.ts), so this
+      // cannot become an open redirect.
+      const destination = postAuthRedirect(searchParams?.get("next"));
+      router.replace(destination);
   };
 
   return (
@@ -147,12 +166,19 @@ export default function LoginPage() {
               Log in
             </Button>
 
-            <p className="mt-4 text-center text-xs text-outline">
-              New to BizLedger?{" "}
-              <Link href="/signup" className="font-semibold text-primary hover:underline">
-                Create an account
-              </Link>
-            </p>
+              <p className="mt-4 text-center text-xs text-outline">
+                New to BizLedger?{" "}
+                <Link
+                  href={
+                    next === "/"
+                      ? "/signup"
+                      : `/signup?next=${encodeURIComponent(next)}`
+                  }
+                  className="font-semibold text-primary hover:underline"
+                >
+                  Create an account
+                </Link>
+              </p>
             {account && (
               <p className="mt-3 text-center text-xs text-outline">
                 Currently signed in as{" "}

@@ -39,7 +39,11 @@ export interface MailProvider {
   send(message: MailMessage): Promise<void>;
 }
 
-export type MailKind = "password-reset" | "email-verification" | "password-changed";
+export type MailKind =
+  | "password-reset"
+  | "email-verification"
+  | "password-changed"
+  | "team-invitation";
 
 export const RESEND_API_KEY_ENV = "RESEND_API_KEY";
 export const MAIL_FROM_ENV = "MAIL_FROM";
@@ -233,12 +237,30 @@ export async function sendVerificationMail(
   await sendMail(buildVerificationMessage(user, verifyUrl, expiresInMinutes));
 }
 
-/**
- * Password-changed confirmation email.
- *
- * Not wired to a Better Auth hook yet (no in-app change-password email flow
- * currently exists); provided as the canonical message a future hook can send.
- */
+  /**
+   * Team invitation.
+   *
+   * `acceptUrl` embeds the single-use invitation token and MUST be treated as a
+   * credential: like the reset link it travels in the message body only and is
+   * never logged by this module.
+   */
+  export async function sendTeamInvitationMail(input: {
+    to: string;
+    inviterName: string;
+    businessName: string;
+    roleLabel: string;
+    acceptUrl: string;
+    expiresInDays: number;
+  }): Promise<void> {
+    await sendMail(buildTeamInvitationMessage(input));
+  }
+
+  /**
+   * Password-changed confirmation email.
+   *
+   * Not wired to a Better Auth hook yet (no in-app change-password email flow
+   * currently exists); provided as the canonical message a future hook can send.
+   */
 export async function sendPasswordChangedMail(
   user: { name: string; email: string },
 ): Promise<void> {
@@ -324,7 +346,40 @@ export function buildPasswordChangedMessage(user: { name: string; email: string 
   return { to: user.email, subject, text, html };
 }
 
-const SUPPORT_EMAIL = "support@bizledger.io";
+  export function buildTeamInvitationMessage(input: {
+    to: string;
+    inviterName: string;
+    businessName: string;
+    roleLabel: string;
+    acceptUrl: string;
+    expiresInDays: number;
+  }): MailMessage {
+    const subject = `${input.inviterName} invited you to join ${input.businessName} on BizLedger`;
+    const text =
+      `Hi,\n\n` +
+      `${input.inviterName} has invited you to join ${input.businessName} on BizLedger as ${input.roleLabel}.\n\n` +
+      `Accept the invitation by opening the link below. If you do not have a BizLedger account yet, ` +
+      `create one with this email address first, then open the link again to accept.\n\n` +
+      `${input.acceptUrl}\n\n` +
+      `This link expires in ${input.expiresInDays} days and can only be used once. ` +
+      `If you were not expecting this invitation, you can safely ignore this email - ` +
+      `no account is created and no access is granted until you accept.\n\n` +
+      `- BizLedger\n${SUPPORT_EMAIL}`;
+    const html =
+      `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto">` +
+      `<h2 style="margin:0 0 12px">You have been invited to BizLedger</h2>` +
+      `<p style="color:#333;font-size:14px;line-height:1.6"><strong>${escapeHtml(input.inviterName)}</strong> invited you to join ` +
+      `<strong>${escapeHtml(input.businessName)}</strong> as ${escapeHtml(input.roleLabel)}.</p>` +
+      `<p style="color:#333;font-size:14px;line-height:1.6">If you do not have a BizLedger account yet, create one with this email address first, then open the link again to accept.</p>` +
+      `<p style="margin:20px 0"><a href="${escapeHtml(input.acceptUrl)}" style="display:inline-block;padding:12px 20px;background:#4f46e5;color:#ffffff;border-radius:8px;text-decoration:none;font-size:14px">Accept invitation</a></p>` +
+      `<p style="color:#666;font-size:12px;line-height:1.6">This link expires in ${input.expiresInDays} days and can only be used once. ` +
+      `If you were not expecting this invitation, you can safely ignore this email - no account is created and no access is granted until you accept.</p>` +
+      `<p style="color:#999;font-size:12px">- BizLedger</p>` +
+      `</div>`;
+    return { to: input.to, subject, text, html };
+  }
+
+  const SUPPORT_EMAIL = "support@bizledger.io";
 
 function escapeHtml(value: string): string {
   return value

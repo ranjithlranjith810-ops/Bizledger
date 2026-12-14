@@ -5,14 +5,16 @@ import { useApp } from "@/context/AppContext";
 import { matchesSearch } from "@/lib/search";
 import { Customer } from "@/types";
 import { Button } from "@/components/ui/Button";
-import { Search, Plus, Trash2, Pencil } from "lucide-react";
+import { Search, Plus, Trash2, Pencil, MapPin } from "lucide-react";
 import { AddCustomerModal } from "@/components/customers/AddCustomerModal";
+import { CustomerBranchesModal } from "@/components/customers/CustomerBranchesModal";
 import { Icon } from "../ui/Icon";
 
 export const CustomersListView: React.FC = () => {
   const { customers, setOpenModal, confirmDelete, domainHydration, retryDomains } = useApp();
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<Customer | null>(null);
+  const [managingBranches, setManagingBranches] = useState<Customer | null>(null);
 
   // Hydration lifecycle. A failed request must never read as a successful
   // empty directory: the "No customers yet" empty state only renders when the
@@ -212,6 +214,13 @@ export const CustomersListView: React.FC = () => {
                     <td className="py-3.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-1">
                         <button
+                          onClick={() => setManagingBranches(c)}
+                          className="p-1.5 text-gray-400 hover:text-[#93000b] hover:bg-[#fef2f2] rounded-lg transition-colors"
+                          title="Manage ship-to branches"
+                        >
+                          <MapPin className="w-4 h-4" />
+                        </button>
+                        <button
                           onClick={() => setEditing(c)}
                           className="p-1.5 text-gray-400 hover:text-[#166534] hover:bg-[#f0fdf4] rounded-lg transition-colors"
                           title="Edit customer"
@@ -241,6 +250,13 @@ export const CustomersListView: React.FC = () => {
 
       {editing && (
         <AddCustomerModal customer={editing} onClose={() => setEditing(null)} />
+      )}
+
+      {managingBranches && (
+        <CustomerBranchesModal
+          customer={managingBranches}
+          onClose={() => setManagingBranches(null)}
+        />
       )}
     </div>
   );
