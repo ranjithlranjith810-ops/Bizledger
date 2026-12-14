@@ -239,21 +239,61 @@ async function testToUpdateInput() {
   const invoice = {
     id: "inv-1",
     invoiceNumber: "INV/26-27/0042",
+    customerId: "c1",
     customerName: "ACME",
+    date: "2026-08-14",
+    dueDate: "2026-08-29",
+    placeOfSupply: "Tamil Nadu (33)",
+    placeOfSupplyCode: "33",
+    pricingMode: "inclusive",
+    notes: "Deliver before noon",
+    terms: "Net 15",
+    vehicle: { vehicleNumber: "TN01AB1234", driverName: "Ravi" },
+    ewayBillNumber: "EWB-1",
+    ewayBillDate: "2026-08-14",
     subtotal: 1694.07,
     grandTotal: 1999,
     items: [
-      { id: "i1", productId: "p1", quantity: 2, unitPrice: 500, gstRate: 18 },
-      { id: "i2", productId: undefined, description: "Labour", quantity: 1, unitPrice: 300, gstRate: 18 },
+      {
+        id: "i1",
+        productId: "p1",
+        description: "Widget",
+        hsnSac: "8481",
+        unit: "Pcs",
+        quantity: 2,
+        unitPrice: 500,
+        gstRate: 18,
+      },
+      {
+        id: "i2",
+        productId: undefined,
+        description: "Labour",
+        unit: "Hrs",
+        quantity: 1,
+        unitPrice: 300,
+        gstRate: 18,
+      },
     ],
   } as never;
   const patch = toUpdateInput(invoice as any);
   check("B9  patch carries the invoice number", patch.invoiceNumber === "INV/26-27/0042");
-  check("B9  patch maps lines to product/id?+quantity+rate", patch.items?.[0]?.productId === "p1" && patch.items[0].quantity === 2 && patch.items[0].rate === 500);
+  check("B9  patch carries the customer", patch.customerId === "c1");
+  check("B9  patch carries the invoice date + due date", patch.invoiceDate === "2026-08-14" && patch.dueDate === "2026-08-29");
+  check("B9  patch carries place of supply + tax mode", patch.placeOfSupplyCode === "33" && patch.pricingMode === "inclusive");
+  check("B9  patch carries notes/terms/vehicle/e-way bill", patch.notes === "Deliver before noon" && patch.terms === "Net 15" && patch.ewayBillNumber === "EWB-1" && patch.vehicle?.vehicleNumber === "TN01AB1234");
+  check(
+    "B9  patch maps lines to full content (product/description/qty/rate/gst/unit)",
+    patch.items?.[0]?.productId === "p1" &&
+      patch.items[0].description === "Widget" &&
+      patch.items[0].quantity === 2 &&
+      patch.items[0].rate === 500 &&
+      patch.items[0].gstRate === 18 &&
+      patch.items[0].unit === "Pcs",
+  );
   check("B9  custom lines send no productId", patch.items?.[1]?.productId === undefined);
-  const keys = Object.keys(patch);
-  check("B9  patch is narrow (only invoiceNumber + items)", keys.sort().join(",") === "invoiceNumber,items" || keys.join(",") === "invoiceNumber,items");
-  check("B9  patch never includes totals or snapshot fields", !Object.keys(patch.items?.[0] ?? {}).some((k) => ["subtotal", "grandTotal", "taxableAmount", "totalAmount"].includes(k)));
+  const forbidden = ["subtotal", "grandTotal", "taxableAmount", "totalAmount", "status", "customerSnapshot", "companySnapshot"];
+  check("B9  patch never includes totals, status or snapshot fields", !Object.keys(patch).some((k) => forbidden.includes(k)));
+  check("B9  patch line items never include totals", !Object.keys(patch.items?.[0] ?? {}).some((k) => ["subtotal", "grandTotal", "taxableAmount", "taxAmount", "totalAmount"].includes(k)));
 }
 
 // ===========================================================================

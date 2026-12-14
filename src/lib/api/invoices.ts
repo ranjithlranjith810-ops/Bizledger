@@ -210,35 +210,72 @@ export function fromBackendInvoice(inv: InvoiceBackendJson): Invoice {
     status: inv.status as Invoice["status"],
     pricingMode: inv.pricingMode as PricingMode,
     notes: inv.notes ?? undefined,
+    terms: inv.terms ?? undefined,
     ewayBillNumber: inv.ewayBillNumber ?? undefined,
     ewayBillDate: inv.ewayBillDate ? inv.ewayBillDate.split("T")[0] : undefined,
   };
 }
 
-/** One line edit allowed on an existing invoice: product, quantity, price. */
+/** One editable line on an existing invoice. */
 export interface InvoiceUpdateLineInput {
   productId?: string;
+  description: string;
   quantity: number;
   rate: number;
+  gstRate: number;
+  unit?: string;
+  hsnSac?: string;
 }
 
-/** Narrow PATCH payload for updating an existing invoice (number + lines only). */
+/** Full PATCH payload for editing an existing invoice. Totals, status and the
+ * identity/snapshot plumbing stay server-owned; everything else is content. */
 export interface InvoiceUpdateInput {
   invoiceNumber?: string;
+  customerId?: string;
+  invoiceDate?: string;
+  dueDate?: string | null;
+  placeOfSupply?: string;
+  placeOfSupplyCode?: string;
+  pricingMode?: PricingMode;
+  notes?: string;
+  terms?: string;
+  vehicle?: {
+    vehicleNumber?: string;
+    driverName?: string;
+    status?: string;
+  } | null;
+  ewayBillNumber?: string;
+  ewayBillDate?: string;
   items?: InvoiceUpdateLineInput[];
 }
 
-/** Frontend Invoice -> the narrow edit patch. Snapshot fields and totals are
- * intentionally excluded: the server re-derives them from the product master
- * and recomputes every total with the GST engine. */
+/** Frontend Invoice -> the full edit patch. Snapshot fields and totals are
+ * intentionally excluded: the server re-derives the customer/branch/vehicle
+ * snapshots from the masters and recomputes every total with the GST engine. */
 export function toUpdateInput(invoice: Invoice): InvoiceUpdateInput {
-  const out: InvoiceUpdateInput = {};
+  const out: InvoiceUpdateInput = {
+    customerId: invoice.customerId || "",
+    invoiceDate: invoice.date,
+    dueDate: invoice.dueDate || null,
+    placeOfSupply: invoice.placeOfSupply || "",
+    placeOfSupplyCode: invoice.placeOfSupplyCode || "",
+    pricingMode: invoice.pricingMode,
+    notes: invoice.notes ?? "",
+    vehicle: invoice.vehicle ?? null,
+    ewayBillNumber: invoice.ewayBillNumber ?? "",
+    ewayBillDate: invoice.ewayBillDate ?? "",
+    items: invoice.items.map((it) => ({
+      productId: it.productId ?? undefined,
+      description: it.description,
+      quantity: it.quantity,
+      rate: it.unitPrice,
+      gstRate: it.gstRate,
+      unit: it.unit,
+      hsnSac: it.hsnSac,
+    })),
+  };
   if (invoice.invoiceNumber?.trim()) out.invoiceNumber = invoice.invoiceNumber;
-  out.items = invoice.items.map((it) => ({
-    productId: it.productId ?? undefined,
-    quantity: it.quantity,
-    rate: it.unitPrice,
-  }));
+  if (invoice.terms !== undefined) out.terms = invoice.terms;
   return out;
 }
 

@@ -1636,13 +1636,13 @@ export const AppProvider: React.FC<{
     }
   };
 
-  // DOCUMENT-EDIT RULE: the ONLY post-creation edits are the invoice number and
-  // the product / quantity / price of its lines. This sends a strict narrow
-  // patch ({ invoiceNumber?, items }) via toUpdateInput — never a spread of the
-  // invoice — and resolves `true` only on server confirmation so the caller can
-  // close the edit modal on success. Totals and snapshot fields are excluded:
-  // the server re-snapshots products and recomputes every total. Any other edit
-  // intent (customer, dates, notes/terms, status) is not part of this path.
+  // FULL INVOICE EDIT: the server accepts every content field (number,
+  // customer, date, place of supply, pricing mode, notes/terms, due date,
+  // vehicle/e-way bill, branches and line items) through a strict allowlist,
+  // but always re-snapshots the masters and recomputes totals. `toUpdateInput`
+  // therefore sends only content fields — never totals, status or snapshots.
+  // Resolves `true` only on server confirmation so the caller can close the
+  // edit modal on success.
   const updateInvoice = async (invoice: Invoice): Promise<boolean> => {
     const number = invoice.invoiceNumber?.trim() ?? "";
     if (!number) {

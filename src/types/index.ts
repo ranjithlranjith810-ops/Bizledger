@@ -261,6 +261,7 @@ export interface Invoice {
   status: InvoiceStatus;
   pricingMode: PricingMode;
   notes?: string;
+  terms?: string;
   // Optional e-way bill reference. This is a FIELD for later capture â€” the app
   // never fabricates an e-way bill; it only records one once supplied.
   ewayBillNumber?: string;

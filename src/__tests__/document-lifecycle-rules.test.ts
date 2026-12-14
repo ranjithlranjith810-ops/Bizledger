@@ -254,17 +254,18 @@ function testCrossTenantDeleteRejected() {
 }
 
 // ===========================================================================
-// 13-16. DOCUMENT IMMUTABILITY: created-and-frozen.
-//      Invoice's allowed post-creation edits are the number and the product /
-//      quantity / price of its lines, through a strict {invoiceNumber, items}
-//      allowlist with server-side recalculation. Estimates/Quotations/
-//      PurchaseOrders allow NO content edit; their only post-creation change
-//      is the status lifecycle via their dedicated status endpoints. Content
-//      patches are rejected (400), never silently ignored.
+// 13-16. DOCUMENT EDIT SURFACE.
+//      Invoice content is fully editable (number, customer, date, place of
+//      supply, pricing mode, notes/terms, due date, vehicle/e-way bill,
+//      branches and line items) through a strict allowlist, with every total
+//      recomputed server-side. Estimates/Quotations/PurchaseOrders allow NO
+//      content edit; their only post-creation change is the status lifecycle
+//      via their dedicated status endpoints. Content patches are rejected
+//      (400), never silently ignored.
 // ===========================================================================
 function testEditableBehaviourIntact() {
-  // Invoice: the narrow allowlist (invoice number + product / quantity / price
-  // lines) is the WHOLE edit surface; everything else stays frozen.
+  // Invoice: the editable-key allowlist is the edit surface; identity and
+  // engine-owned fields stay frozen.
   const inv = strip(read(SERVICES.invoice));
   const invUpdate = fnBody(inv, "export async function updateInvoice(");
   check(
@@ -276,24 +277,28 @@ function testEditableBehaviourIntact() {
     invUpdate.includes("normalizeManualInvoiceNumber"),
   );
   check(
-    "13   updateInvoice allowlists ONLY {invoiceNumber, items}",
-    /new Set\(\["invoiceNumber", "items"\]\)/.test(invUpdate),
+    "13   updateInvoice uses the editable-key allowlist",
+    invUpdate.includes("INVOICE_EDITABLE_KEYS"),
   );
   check(
-    "13   updateInvoice recomputes product lines from the allowed items edit",
+    "13   updateInvoice recomputes product lines from the items edit",
     invUpdate.includes("normalizeInvoiceUpdateItems"),
   );
   check(
-    "13   updateInvoice rejects every other content field (notes/terms included)",
-    !/raw\.notes/.test(invUpdate) &&
-      !/raw\.terms/.test(invUpdate) &&
-      !/raw\.pricingMode/.test(invUpdate),
+    "13   updateInvoice accepts notes, terms and pricing mode",
+    /raw\.notes/.test(invUpdate) &&
+      /raw\.terms/.test(invUpdate) &&
+      /raw\.pricingMode/.test(invUpdate),
   );
   check(
-    "13   updateInvoice rejects customer / date / place-of-supply on PATCH",
-    !/raw\.customerId/.test(invUpdate) &&
-      !/raw\.invoiceDate/.test(invUpdate) &&
-      !/raw\.placeOfSupplyCode/.test(invUpdate),
+    "13   updateInvoice accepts customer, date and place of supply",
+    /raw\.customerId/.test(invUpdate) &&
+      /raw\.invoiceDate/.test(invUpdate) &&
+      /raw\.placeOfSupplyCode/.test(invUpdate),
+  );
+  check(
+    "13   updateInvoice rejects unknown fields instead of ignoring them",
+    invUpdate.includes("Unsupported invoice field"),
   );
   check(
     "13   updateInvoice enforces business-scoped uniqueness (duplicate -> 409)",
@@ -362,18 +367,16 @@ function testLockedUpdateRules() {
     invUpdate.includes("INVOICE_TOTAL_KEYS"),
   );
   check(
-    "17   updateInvoice rejects ALL residual content (immutable)",
-    invUpdate.includes(
-      "Invoices are immutable after creation; only the invoice number and product lines",
-    ),
+    "17   updateInvoice rejects protected/unknown content keys",
+    invUpdate.includes("Unsupported invoice field"),
   );
   check(
     "17   updateInvoice keeps its duplicate-number backstop (P2002 -> 409)",
     /code === "P2002"/.test(inv),
   );
   check(
-    "17   updateInvoice is a no-op when nothing changed",
-    /nextNumber === existing\.invoiceNumber && !hasItems/.test(invUpdate),
+    "17   updateInvoice is a no-op on an empty PATCH",
+    /Object\.keys\(raw\)\.length === 0/.test(invUpdate),
   );
 
   for (const k of ["estimate", "quotation", "purchaseOrder"] as const) {

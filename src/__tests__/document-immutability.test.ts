@@ -11,16 +11,15 @@
 //     shared by the server allowlist and the client edit modal.
 //
 //   * SERVER   - reads the service source and asserts the server contract:
-//     invoice PATCH = invoice-number + product/quantity/price allowlist with
-//     server-side recalculation (see normalizeInvoiceUpdateItems);
-//     estimate/quotation/PO PATCH = nothing; status only via the transition
-//     endpoints; DELETE stays NEVER; everything else is a rejection, never a
-//     silent ignore.
+//     invoice PATCH = full content edit (number, customer, date, place of
+//     supply, pricing mode, notes/terms, items) with server-side recalculation
+//     and re-snapshotting; estimate/quotation/PO PATCH = nothing; status only
+//     via the transition endpoints; DELETE stays NEVER; everything else is a
+//     rejection, never a silent ignore.
 //
-//   * UI       - reads the client wiring: the narrow edit modal (number +
-//     product/quantity/price), the create-modal early-return, the narrow
-//     AppContext update, the immutability guards for the other three, and the
-//     removal of the legacy Edit entry points.
+//   * UI       - reads the client wiring: the full invoice edit modal, the
+//     create-modal early-return, the AppContext update, the immutability guards
+//     for the other three, and the removal of the legacy Edit entry points.
 //
 // Everything asserted here is verified against the real files in this phase;
 // nothing is inferred from intent.
@@ -127,64 +126,67 @@ function testInvoicePatchIsNarrowAllowlist() {
   const body = fnBody(src, UPDATE_FN.invoice);
 
   check("S13  updateInvoice validates the number with the shared validator", body.includes("normalizeManualInvoiceNumber"));
-  check("S13  updateInvoice allowlists ONLY invoiceNumber + items", body.includes('new Set(["invoiceNumber", "items"])'));
-  check("S13  updateInvoice rejects ANY residual content field (400)", /Invoices are immutable after creation; only the invoice number and product lines/.test(body));
+  check("S13  updateInvoice uses the editable-key allowlist", body.includes("INVOICE_EDITABLE_KEYS"));
+  check(
+    "S13  edit allowlist covers customer, date, place of supply, pricing, notes and terms",
+    ["customerId", "invoiceDate", "placeOfSupply", "placeOfSupplyCode", "pricingMode", "notes", "terms"].every((k) =>
+      body.includes(`"${k}"`),
+    ),
+  );
+  check("S13  updateInvoice rejects unknown content fields (400)", body.includes("Unsupported invoice field"));
   check("S13  updateInvoice never spreads the request body", !/data:\s*\{\s*\.\.\./.test(body));
   check("S13  updateInvoice keeps totals as a server-computed rejection", body.includes("INVOICE_TOTAL_KEYS"));
   check("S13  updateInvoice rejects a forged status", body.includes("Invoice status must be changed via the invoice status endpoint"));
   check("S13  updateInvoice rejects items as a non-array", body.includes("items must be an array of invoice lines"));
-  check("S13  updateInvoice is a no-op on an empty PATCH", body.includes("!hasNumber && !hasItems"));
-  check("S13  updateInvoice is a no-op when nothing changed", /nextNumber === existing\.invoiceNumber && !hasItems/.test(body));
+  check("S13  updateInvoice is a no-op on an empty PATCH", body.includes("Object.keys(raw).length === 0"));
   check("S13  updateInvoice pre-checks business-scoped uniqueness", body.includes("businessId, invoiceNumber: nextNumber"));
   check("S13  updateInvoice maps a P2002 collision to 409", body.includes('code === "P2002"'));
   check("S13  updateInvoice throws DuplicateResourceError", body.includes("DuplicateResourceError"));
   check(
-    "S13  updateInvoice recomputes with the stored pricing mode and tax type",
+    "S13  updateInvoice recomputes with the chosen pricing mode and derived tax type",
     /calculateInvoiceTotals\(/.test(body) &&
-      /unitPrice: it\.rate/.test(body) &&
-      body.includes("pricingMode,") &&
-      body.includes("taxType,"),
+      body.includes("nextPricingMode") &&
+      body.includes("nextTaxType"),
   );
   check(
     "S13  updateInvoice re-snapshots product tax fields from the master",
     /productName: prod\.name,[\s\S]*?gstRate: Number\(prod\.gstRate\),/.test(body),
   );
-  check("S13  updateInvoice still has NO customer/date/place-of-supply edit path", !/raw\.(customerId|invoiceDate|placeOfSupplyCode)/.test(body));
-  check("S13  updateInvoice still has NO notes/terms/pricingMode edit path", !/raw\.(notes|terms|pricingMode)/.test(body));
+  check("S13  updateInvoice re-derives the financial year from the invoice date", body.includes("financialYearForBusinessDate"));
+  check("S13  updateInvoice re-snapshots the customer from the master", body.includes("buildCustomerSnapshot"));
+  check("S13  updateInvoice re-derives the tax type from the place of supply", body.includes("resolveTaxType"));
+  check("S13  updateInvoice re-snapshots vehicle and branch blocks", body.includes("buildVehicleSnapshot") && body.includes("buildBusinessBranchSnapshot"));
 }
 
 function testInvoiceUpdateItemsNormalizer() {
   const src = strip(read(SERVICES.invoice));
   const body = fnBody(src, "function normalizeInvoiceUpdateItems(");
+  const base = fnBody(src, "function normalizeInvoiceItems(");
+  check(
+    "S13  edit lines reuse the create-time item validator",
+    /return normalizeInvoiceItems\(rawItems\)/.test(body),
+  );
   check(
     "S13  items must be a non-empty array",
-    body.includes("At least one invoice item is required"),
+    base.includes("At least one invoice item is required"),
   );
-  check("S13  item count is capped by MAX_ITEMS", body.includes("MAX_ITEMS"));
-  check(
-    "S13  editing never restructures the lines (count is frozen)",
-    /The number of items cannot change when editing an invoice/.test(body),
-  );
+  check("S13  item count is capped by MAX_ITEMS", base.includes("MAX_ITEMS"));
   check(
     "S13  quantity must be positive and bounded",
-    body.includes("quantity must be greater than 0") &&
-      body.includes("quantity is too large"),
+    base.includes("quantity must be greater than 0") &&
+      base.includes("quantity is too large"),
   );
   check(
     "S13  rate is validated as money and bounded",
-    body.includes("validateMoney(item.rate") && body.includes("rate is too large"),
+    base.includes("validateMoney(item.rate") && base.includes("rate is too large"),
   );
   check(
-    "S13  a line cannot flip between product and custom",
-    /productId cannot change whether a line refers to a product/.test(body),
+    "S13  GST rate must be one of the allowed slabs",
+    base.includes("GST_RATES.includes(gstRaw)"),
   );
   check(
-    "S13  custom lines keep their frozen snapshot",
-    /gstRate: Number\(prior\.gstRate\)/.test(body),
-  );
-  check(
-    "S13  product lines are re-filled from the master afterwards",
-    /gstRate: 0,/.test(body),
+    "S13  a line requires a description",
+    base.includes("description is required"),
   );
 }
 
@@ -243,10 +245,9 @@ function testClientWiring() {
   const ctx = strip(read("src/context/AppContext.tsx"));
 
   const invUpdate = fnBody(ctx, "const updateInvoice =");
-  check("U13  AppContext.updateInvoice sends the NARROW patch via toUpdateInput", /toUpdateInput\(invoice\)/.test(invUpdate));
-  check("U13  updateInvoice never spreads the whole invoice into the PATCH", !/invoicesApi\.update\([\s\S]*\.\.\.invoice/.test(invUpdate) && !/\{[^}]*invoiceNumber:\s*invoice\.invoiceNumber[^}]*\}/.test(invUpdate.replace(/toUpdateInput\(invoice\)/g, "")));
+  check("U13  AppContext.updateInvoice sends the full edit patch via toUpdateInput", /toUpdateInput\(invoice\)/.test(invUpdate));
+  check("U13  updateInvoice never spreads the whole invoice into the PATCH", !/invoicesApi\.update\([\s\S]*\.\.\.invoice/.test(invUpdate));
   check("U13  AppContext.updateInvoice resolves the outcome (Promise<boolean>)", /Promise<boolean>/.test(invUpdate));
-  check("U13  AppContext.updateInvoice has no notes/snapshot patch", !/notes:\s*invoice\.notes/.test(invUpdate));
   check("U13  AppContext.addInvoice distinguishes a duplicate (409)", /status: duplicate \? "duplicate" : "failed"/.test(strip(ctx)));
 
   const quoUpdate = fnBody(ctx, "const updateQuotation =");
@@ -261,15 +262,24 @@ function testClientWiring() {
   check("U13  AppContext.updatePurchaseOrder is an immutability guard", /Purchase orders are immutable after creation/.test(poUpdate));
   check("U13  updatePurchaseOrder writes nothing to the server", !/purchaseOrdersApi\.update/.test(poUpdate));
 
-  // The narrow edit modal (number + product / quantity / price, locked rest).
+  // The full edit modal (every content field editable; server recomputes).
   const modal = strip(read("src/components/invoices/InvoiceEditModal.tsx"));
   check("U13  InvoiceEditModal validates the number with the shared validator", /normalizeManualInvoiceNumber/.test(modal));
   check("U13  InvoiceEditModal clones the product fields on replace", /normalizeBusinessText\(prod\.name\)[\s\S]*gstRate: prod\.gstRate/.test(modal));
   check("U13  InvoiceEditModal closes only on success", /if \(ok\) close\(\)/.test(modal));
   check("U13  InvoiceEditModal uses the shared submit guard", /useSubmitGuard\(\)/.test(modal));
   check("U13  InvoiceEditModal uses modal behavior", /useModalBehavior\(/.test(modal));
-  check("U13  InvoiceEditModal locks customer/dates/place of supply", /Customer <Lock/.test(modal) && /Due Date <Lock/.test(modal));
-  check("U13  InvoiceEditModal warns that the rest is locked", /Customer, dates and tax settings are locked\./.test(modal));
+  check(
+    "U13  InvoiceEditModal exposes customer, date and place of supply",
+    /Place of Supply/.test(modal) &&
+      /Invoice Date/.test(modal) &&
+      /handleCustomerSelect/.test(modal),
+  );
+  check(
+    "U13  InvoiceEditModal exposes pricing mode, notes and terms",
+    /Price Type/.test(modal) && /Notes/.test(modal) && /Terms/.test(modal),
+  );
+  check("U13  InvoiceEditModal no longer locks the header fields", !/Customer <Lock/.test(modal) && !/Due Date <Lock/.test(modal));
 
   // The create modal early-returns to the narrow editor when editing.
   const addInv = strip(read("src/components/invoices/AddInvoiceModal.tsx"));
@@ -297,7 +307,7 @@ function testClientWiring() {
 async function main() {
   console.log("--- number validator behaviour ---");
   await testNumberValidator();
-  console.log("--- invoice PATCH = number + product/qty/price allowlist ---");
+  console.log("--- invoice PATCH = full content edit with server recomputation ---");
   testInvoicePatchIsNarrowAllowlist();
   testInvoiceUpdateItemsNormalizer();
   console.log("--- estimate/quotation/PO PATCH = frozen ---");

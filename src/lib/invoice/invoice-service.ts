@@ -1,4 +1,4 @@
-﻿// Server-side Invoice service layer (multi-tenant, historical).
+// Server-side Invoice service layer (multi-tenant, historical).
 //
 // SECURITY: Every operation resolves the authenticated user's membership in the
 // requested `businessId` (via getBusinessForMember) before touching any data.
@@ -133,16 +133,12 @@ function validateMoney(v: unknown, field: string): number {
 // of them on the ordinary PATCH is rejected (400) â€” those are engine-owned and
 // never client-editable.
 //
-// `invoiceNumber` and `items` are intentionally NOT in this list: under the
-// document-edit rule they are the ONLY post-creation fields a business may
-// change, through a strict allowlist inside updateInvoice (the database's
-// business-scoped unique constraint on (businessId, invoiceNumber) is the
-// concurrency backstop for renumbering). Editing a line may change the product
-// (swap in another product from the tenant's master), the quantity, or the
-// price â€” never the HSN/SAC, unit, GST rate, discount or snapshot fields, which
-// are re-derived from the product master (or kept frozen for custom lines) and
-// recalculated by the GST engine. Everything else â€” customer, dates, notes/
-// terms, place of supply, e-way bill, company snapshot â€” is created-and-frozen.
+// Content fields (number, customer, date, place of supply, pricing mode, notes,
+// terms, due date, e-way bill, vehicle, branches, line items) are editable
+// through the strict allowlist in updateInvoice. The keys below are the
+// engine-owned identity/linkage fields that stay frozen for the life of the
+// invoice. Status moves only through the /status endpoint and totals are always
+// recomputed server-side.
 const INVOICE_PROTECTED_KEYS = [
   "id",
   "businessId",
@@ -904,103 +900,76 @@ export async function getInvoice(businessIdInput: unknown, idInput: unknown) {
   return toInvoiceJson(invoice);
 }
 // ---------------------------------------------------------------------------
-// PATCH â€” the allowed post-creation edits: the invoice NUMBER and the PRODUCT /
-// QUANTITY / PRICE of its lines.
+// PATCH — edit an existing invoice.
 //
-// An invoice is created-and-frozen EXCEPT for this strict allowlist:
-//   - `invoiceNumber` â€” the display number, validated by the pure, shared
-//     invoice-number validator, business-scoped unique (database constraint is
-//     the concurrency backstop, P2002 -> 409 DuplicateResourceError), and
-//     applied without touching any other column.
-//   - `items` â€” a line-for-line replacement of the EXISTING items (same length,
-//     same product/custom structure). Each element may change the product
-//     (swap in another product from the tenant's own master), the quantity, or
-//     the price. The HSN/SAC, unit, GST rate and description are NEVER taken
-//     from the client: for product-backed lines they are re-snapshotted from
-//     the product master; for custom lines (no product) the frozen snapshot is
-//     preserved and only quantity/price may change. All invoice and per-line
-//     totals are recomputed by the GST engine using the invoice's stored
-//     pricing mode and tax type.
+// An invoice is still a permanent accounting record: it is never deletable and
+// its identity, tenant binding and sequence/conversion linkage stay engine-
+// owned. But every CONTENT field is editable by a member with `invoices.edit`:
 //
-// Status is a lifecycle fact owned by the dedicated /status endpoint; totals
-// are engine-computed and never accepted from the client. Every other field
-// (customer, dates, financial year, tax settings, discount, notes/terms, place
-// of supply, e-way bill, snapshots) is rejected rather than silently ignored,
-// so a stale edit form surfaces its failure instead of pretending success.
+//   - `invoiceNumber`  — display number, validated by the shared validator and
+//                        business-scoped unique (the database constraint is the
+//                        concurrency backstop, P2002 -> 409).
+//   - `customerId`     — re-snapshots the customer block from the CURRENT
+//                        customer master (tenant-scoped). Clearing it is
+//                        allowed for receiver-only (quick/cash) invoices.
+//   - `invoiceDate`    — the financial year is RE-DERIVED from the date; the
+//                        date must fall inside a configured financial year.
+//   - `placeOfSupply` / `placeOfSupplyCode` — the tax type (CGST+SGST vs IGST)
+//                        is re-derived from the seller state vs this code.
+//   - `pricingMode`    — inclusive/exclusive; totals are recomputed.
+//   - `notes`, `terms`, `dueDate`, `ewayBillNumber`, `ewayBillDate`, `vehicle`,
+//     `sellerBranchId`, `customerBranchId` — content metadata + snapshots.
+//   - `items`          — FULL line replacement (add/remove/change lines). Each
+//                        line goes through the create-time item validator;
+//                        product-backed lines re-snapshot from the product
+//                        master, custom lines take the supplied description.
+//
+// Status remains a lifecycle fact owned by the dedicated /status endpoint, and
+// ALL totals are recomputed server-side by the GST engine — neither is ever
+// accepted from the client. Unknown/protected keys are rejected (400) rather
+// than silently ignored so a stale edit form surfaces its failure.
 // ---------------------------------------------------------------------------
-function normalizeInvoiceUpdateItems(
-  rawItems: unknown,
-  existingItems: {
-    productId: string | null;
-    productName: string;
-    sku: string | null;
-    hsnSac: string | null;
-    unit: string | null;
-    gstRate: Prisma.Decimal | number;
-  }[],
-): NormalizedItem[] {
-  if (!Array.isArray(rawItems) || rawItems.length === 0) {
-    throw new ValidationError("At least one invoice item is required");
+const INVOICE_EDITABLE_KEYS = [
+  "invoiceNumber",
+  "items",
+  "customerId",
+  "invoiceDate",
+  "placeOfSupply",
+  "placeOfSupplyCode",
+  "pricingMode",
+  "notes",
+  "terms",
+  "dueDate",
+  "ewayBillNumber",
+  "ewayBillDate",
+  "vehicle",
+  "sellerBranchId",
+  "customerBranchId",
+] as const;
+
+function parseOptionalDate(v: unknown, field: string): Date | null {
+  const s = str(v);
+  if (!s) return null;
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) {
+    throw new ValidationError(`${field} is not a valid date`);
   }
-  if (rawItems.length > MAX_ITEMS) {
-    throw new ValidationError(`Invoice cannot have more than ${MAX_ITEMS} items`);
-  }
-  // Editing never restructures the invoice: lines map 1:1 to the stored ones,
-  // so custom lines (no product) cannot be reordered, merged, or product-ified
-  // behind the engine's back. Only product / quantity / price change on a line.
-  if (rawItems.length !== existingItems.length) {
-    throw new ValidationError(
-      "The number of items cannot change when editing an invoice; modify the product, quantity or price of the existing lines",
-    );
-  }
-  return rawItems.map((it, idx) => {
-    const item = (it ?? {}) as Record<string, unknown>;
-    const prefix = `items[${idx}]`;
-    const prior = existingItems[idx];
-    const productIdRaw = str(item.productId);
-    const productId = productIdRaw
-      ? validateId(productIdRaw, `${prefix}.productId is invalid`)
-      : null;
-    // A line cannot flip between a product-backed line and a custom line; the
-    // snapshot fields of a custom line are frozen (only quantity/price change).
-    if (Boolean(productId) !== Boolean(prior.productId)) {
-      throw new ValidationError(
-        `${prefix}.productId cannot change whether a line refers to a product; edit the existing ${prior.productId ? "product" : "custom"} line in place instead`,
-      );
-    }
-    const quantity = num(item.quantity);
-    if (quantity == null || quantity <= 0) {
-      throw new ValidationError(`${prefix}.quantity must be greater than 0`);
-    }
-    if (quantity > 1_000_000) throw new ValidationError(`${prefix}.quantity is too large`);
-    const rate = validateMoney(item.rate, `${prefix}.rate`);
-    if (rate > 100_000_000) throw new ValidationError(`${prefix}.rate is too large`);
-    if (productId == null) {
-      return {
-        productId: null,
-        productName: prior.productName,
-        sku: prior.sku ?? null,
-        hsnSac: prior.hsnSac ?? null,
-        unit: prior.unit ?? "Pcs",
-        quantity,
-        rate,
-        gstRate: Number(prior.gstRate),
-      };
-    }
-    // Product-backed line: tax fields are re-snapshotted from the master below
-    // after the tenant-scoped product lookup.
-    return {
-      productId,
-      productName: "",
-      sku: null,
-      hsnSac: null,
-      unit: "Pcs",
-      quantity,
-      rate,
-      gstRate: 0,
-    };
-  });
+  return d;
 }
+
+function optionalText(v: unknown, field: string): string | null {
+  const s = shortText(v, field);
+  return s ?? null;
+}
+
+function normalizeInvoiceUpdateItems(rawItems: unknown): NormalizedItem[] {
+  // An edit uses exactly the same line validator as a create, so it can never
+  // accept a value a create would reject (quantity, price, GST slab,
+  // description, unit, HSN/SAC). Product-backed lines are re-snapshotted from
+  // the tenant's product master after the lookup in updateInvoice.
+  return normalizeInvoiceItems(rawItems);
+}
+
 export async function updateInvoice(
   businessIdInput: unknown,
   idInput: unknown,
@@ -1008,17 +977,18 @@ export async function updateInvoice(
 ) {
   const businessId = validateBusinessId(businessIdInput);
   const id = validateId(idInput);
-  await requireBusinessPermission(businessId, "invoices", "edit");
+  const ctx = await requireBusinessPermission(businessId, "invoices", "edit");
+  const business = ctx.business;
   rejectProtectedKeys(raw, INVOICE_PROTECTED_KEYS);
-  // F4 â€” status is a lifecycle fact, transitioned ONLY through the dedicated
+  // F4 — status is a lifecycle fact, transitioned ONLY through the dedicated
   // status endpoint. A forged status on PATCH is rejected outright.
   if (raw.status !== undefined) {
     throw new ValidationError(
       "Invoice status must be changed via the invoice status endpoint",
     );
   }
-  // F4 â€” totals are ALWAYS recomputed server-side by the GST engine; a client can
-  // never rewrite the stored financial outcome of an invoice.
+  // F4 — totals are ALWAYS recomputed server-side by the GST engine; a client
+  // can never rewrite the stored financial outcome of an invoice.
   for (const k of INVOICE_TOTAL_KEYS) {
     if (raw[k] !== undefined) {
       throw new ValidationError(
@@ -1026,18 +996,13 @@ export async function updateInvoice(
       );
     }
   }
-  // Mass-assignment guard: `invoiceNumber` and `items` are the ONLY fields the
-  // client may send on an update. Everything else is a content edit and is
-  // rejected (400) instead of being dropped, so callers cannot drift the
-  // database. Passing `items` as a non-array is also rejected (not treated as
-  // "no edit").
-  const allowedEditKeys = new Set(["invoiceNumber", "items"]);
-  const contentKeys = Object.keys(raw).filter(
-    (k) => !allowedEditKeys.has(k),
-  );
-  if (contentKeys.length > 0) {
+  // Strict allowlist: reject any field the PATCH surface does not own instead
+  // of silently dropping it, so an outdated edit form cannot pretend success.
+  const allowedEditKeys = new Set<string>(INVOICE_EDITABLE_KEYS);
+  const unknownKeys = Object.keys(raw).filter((k) => !allowedEditKeys.has(k));
+  if (unknownKeys.length > 0) {
     throw new ValidationError(
-      `Invoices are immutable after creation; only the invoice number and product lines (product, quantity, price) can be edited (field${contentKeys.length === 1 ? "" : "s"}: ${contentKeys.join(", ")})`,
+      `Unsupported invoice field${unknownKeys.length === 1 ? "" : "s"}: ${unknownKeys.join(", ")}`,
     );
   }
   if (raw.items !== undefined && !Array.isArray(raw.items)) {
@@ -1050,18 +1015,19 @@ export async function updateInvoice(
     include: { items: true },
   });
   if (!existing) throw new ResourceNotFoundError("Invoice not found");
-  const hasNumber = raw.invoiceNumber !== undefined;
-  const hasItems = raw.items !== undefined;
-  if (!hasNumber && !hasItems) return toInvoiceJson(existing);
+  const has = (k: string) => raw[k] !== undefined;
+  if (Object.keys(raw).length === 0) return toInvoiceJson(existing);
+
+  // ---- invoice number -----------------------------------------------------
   let nextNumber = existing.invoiceNumber;
-  if (hasNumber) {
+  if (has("invoiceNumber")) {
     const parsed = normalizeManualInvoiceNumber(raw.invoiceNumber);
     if (!parsed.ok) throw new ValidationError(parsed.error);
     nextNumber = parsed.value;
   }
-  // Business-scoped uniqueness. The explicit pre-check gives a clear user error
-  // for the common sequential-UI case; the database unique constraint on
-  // (businessId, invoiceNumber) is the authoritative backstop for the race.
+  // Business-scoped uniqueness. The explicit pre-check gives a clear user
+  // error for the common sequential-UI case; the database unique constraint
+  // on (businessId, invoiceNumber) is the authoritative race backstop.
   if (nextNumber !== existing.invoiceNumber) {
     const duplicate = await prisma.invoice.findFirst({
       where: { id: { not: id }, businessId, invoiceNumber: nextNumber },
@@ -1073,14 +1039,123 @@ export async function updateInvoice(
       );
     }
   }
-  // Pure no-op: same number and no items edit -> no write at all.
-  if (nextNumber === existing.invoiceNumber && !hasItems) {
-    return toInvoiceJson(existing);
+
+  // ---- customer (re-snapshot from the current master) ---------------------
+  let nextCustomerId = existing.customerId;
+  let nextCustomerSnapshot: unknown = existing.customerSnapshot;
+  let customerChanged = false;
+  if (has("customerId")) {
+    const requestedCustomerId = str(raw.customerId);
+    if (!requestedCustomerId) {
+      nextCustomerId = null;
+      nextCustomerSnapshot = {};
+      customerChanged = existing.customerId !== null;
+    } else {
+      const cid = validateId(requestedCustomerId, "customerId is invalid");
+      if (cid !== existing.customerId) {
+        const customer = await prisma.customer.findFirst({
+          where: { id: cid, businessId },
+        });
+        if (!customer) throw new ResourceNotFoundError("Customer not found");
+        nextCustomerId = customer.id;
+        nextCustomerSnapshot = buildCustomerSnapshot(customer);
+        customerChanged = true;
+      }
+    }
   }
-  // Product/quantity/price edits produce a FULL server-side recomputation of
-  // every line total and the invoice totals with the shared GST engine, using
-  // the invoice's STORED pricing mode and tax type (both are frozen). The
-  // client never supplies snapshot fields or totals.
+
+  // ---- invoice date -> financial year (the date owns the FY) --------------
+  let nextInvoiceDate = existing.invoiceDate;
+  let nextFinancialYearId = existing.financialYearId;
+  if (has("invoiceDate")) {
+    const rawDate = str(raw.invoiceDate);
+    if (!rawDate) throw new ValidationError("invoiceDate is required");
+    const dateObj = new Date(rawDate);
+    if (Number.isNaN(dateObj.getTime())) {
+      throw new ValidationError("invoiceDate is not a valid date");
+    }
+    const derived = await financialYearForBusinessDate(businessId, dateObj);
+    if (!derived) {
+      throw new ValidationError(
+        `Invoice date ${rawDate} does not fall within any configured financial year; create the financial year first`,
+      );
+    }
+    nextInvoiceDate = dateObj;
+    nextFinancialYearId = derived.id;
+  }
+
+  // ---- place of supply -> tax type ---------------------------------------
+  const nextPlaceOfSupply = has("placeOfSupply")
+    ? (str(raw.placeOfSupply) ?? null)
+    : existing.placeOfSupply;
+  let nextPlaceOfSupplyCode = existing.placeOfSupplyCode;
+  if (has("placeOfSupplyCode")) {
+    const code = str(raw.placeOfSupplyCode) ?? "";
+    if (code && !/^\d{2}$/.test(code)) {
+      throw new ValidationError(
+        "placeOfSupplyCode must be a 2-digit state code",
+      );
+    }
+    nextPlaceOfSupplyCode = code || null;
+  }
+  const nextTaxType = resolveTaxType(
+    sellerStateCode(business),
+    nextPlaceOfSupplyCode ?? "",
+  );
+
+  // ---- pricing mode ------------------------------------------------------
+  const nextPricingMode = has("pricingMode")
+    ? normalizePricingMode(str(raw.pricingMode) ?? "")
+    : (existing.pricingMode as PricingModeT);
+
+  // ---- branches (validate + re-snapshot) ---------------------------------
+  let nextSellerBranchId = existing.sellerBranchId;
+  let nextSellerBranchSnapshot: unknown = existing.sellerBranchSnapshot;
+  if (has("sellerBranchId")) {
+    const bid = str(raw.sellerBranchId);
+    if (!bid) {
+      nextSellerBranchId = null;
+      nextSellerBranchSnapshot = {};
+    } else {
+      const branch = await prisma.businessBranch.findFirst({
+        where: { id: bid, businessId },
+      });
+      if (!branch || !branch.isActive) {
+        throw new ValidationError("Invalid or inactive seller branch");
+      }
+      nextSellerBranchId = branch.id;
+      nextSellerBranchSnapshot = buildBusinessBranchSnapshot(branch);
+    }
+  }
+  let nextCustomerBranchId = existing.customerBranchId;
+  let nextCustomerBranchSnapshot: unknown = existing.customerBranchSnapshot;
+  if (has("customerBranchId")) {
+    const bid = str(raw.customerBranchId);
+    if (!bid) {
+      nextCustomerBranchId = null;
+      nextCustomerBranchSnapshot = {};
+    } else {
+      if (!nextCustomerId) {
+        throw new ValidationError(
+          "Select a customer before assigning a customer branch",
+        );
+      }
+      const branch = await prisma.customerBranch.findFirst({
+        where: { id: bid, businessId, customerId: nextCustomerId },
+      });
+      if (!branch || !branch.isActive) {
+        throw new ValidationError("Invalid or inactive customer branch");
+      }
+      nextCustomerBranchId = branch.id;
+      nextCustomerBranchSnapshot = buildCustomerBranchSnapshot(branch);
+    }
+  }
+
+  // ---- line items + totals (always engine-computed) ----------------------
+  const totalsNeedRefresh =
+    has("items") ||
+    nextPricingMode !== existing.pricingMode ||
+    nextTaxType !== existing.taxType;
   let itemEdit: {
     createRows: Prisma.InvoiceItemCreateWithoutInvoiceInput[];
     subtotal: number;
@@ -1091,65 +1166,74 @@ export async function updateInvoice(
     totalTax: number;
     grandTotal: number;
   } | null = null;
-  if (hasItems) {
-    const normalizedItems = normalizeInvoiceUpdateItems(
-      raw.items,
-      existing.items,
-    );
-    const productIds = [
-      ...new Set(
-        normalizedItems
-          .map((it) => it.productId)
-          .filter((v): v is string => v !== null),
-      ),
-    ];
-    const found = await prisma.product.findMany({
-      where: { id: { in: productIds }, businessId },
-      select: {
-        id: true,
-        name: true,
-        sku: true,
-        hsnSac: true,
-        unit: true,
-        gstRate: true,
-      },
-    });
-    if (productIds.length > 0 && found.length !== productIds.length) {
-      throw new ResourceNotFoundError("One or more products were not found");
-    }
-    const productById = new Map(found.map((p) => [p.id, p]));
-    // Tax settings are frozen: the stored pricing mode and the stored tax type
-    // (itself derived at create time from seller state vs place of supply)
-    // drive the recalculation. Product GST rates come from the master.
-    const pricingMode = existing.pricingMode as PricingModeT;
-    const taxType = String(existing.taxType || "intrastate") as ReturnType<
-      typeof resolveTaxType
-    >;
-    const lines = normalizedItems.map((it) => {
-      if (!it.productId) {
-        return { ...it };
-      }
-      const prod = productById.get(it.productId);
-      if (!prod) {
+  if (totalsNeedRefresh) {
+    let lines: NormalizedItem[];
+    if (has("items")) {
+      const normalizedItems = normalizeInvoiceUpdateItems(raw.items);
+      const productIds = [
+        ...new Set(
+          normalizedItems
+            .map((it) => it.productId)
+            .filter((v): v is string => v !== null),
+        ),
+      ];
+      const found =
+        productIds.length > 0
+          ? await prisma.product.findMany({
+              where: { id: { in: productIds }, businessId },
+              select: {
+                id: true,
+                name: true,
+                sku: true,
+                hsnSac: true,
+                unit: true,
+                gstRate: true,
+              },
+            })
+          : [];
+      if (found.length !== productIds.length) {
         throw new ResourceNotFoundError("One or more products were not found");
       }
-      return {
-        ...it,
-        productName: prod.name,
-        sku: prod.sku ?? null,
-        hsnSac: prod.hsnSac ?? null,
-        unit: prod.unit ?? "Pcs",
-        gstRate: Number(prod.gstRate),
-      };
-    });
+      const productById = new Map(found.map((p) => [p.id, p]));
+      lines = normalizedItems.map((it) => {
+        if (!it.productId) return it;
+        const prod = productById.get(it.productId);
+        if (!prod) {
+          throw new ResourceNotFoundError(
+            "One or more products were not found",
+          );
+        }
+        return {
+          ...it,
+          productName: prod.name,
+          sku: prod.sku ?? null,
+          hsnSac: prod.hsnSac ?? null,
+          unit: prod.unit ?? "Pcs",
+          gstRate: Number(prod.gstRate),
+        };
+      });
+    } else {
+      // No line edit: reuse the stored line snapshots, but recompute the split
+      // for the (possibly) new pricing mode / tax type.
+      lines = existing.items.map((it) => ({
+        productId: it.productId,
+        productName: it.productName,
+        sku: it.sku ?? null,
+        hsnSac: it.hsnSac ?? null,
+        unit: it.unit ?? "Pcs",
+        quantity: Number(it.quantity),
+        rate: Number(it.rate),
+        gstRate: Number(it.gstRate),
+      }));
+    }
     const lineTotals = calculateInvoiceTotals(
       lines.map((it) => ({
         quantity: it.quantity,
         unitPrice: it.rate,
         gstRate: it.gstRate,
       })),
-      pricingMode,
-      taxType,
+      nextPricingMode,
+      nextTaxType,
     );
     const createRows = lines.map((it, idx) => {
       const line = lineTotals.lines[idx];
@@ -1161,7 +1245,7 @@ export async function updateInvoice(
         unit: it.unit || "Pcs",
         quantity: it.quantity,
         rate: it.rate,
-        pricingMode,
+        pricingMode: nextPricingMode,
         gstRate: it.gstRate,
         taxableAmount: line.taxable,
         cgst: line.cgst,
@@ -1182,33 +1266,76 @@ export async function updateInvoice(
       grandTotal: round2(lineTotals.grandTotal),
     };
   }
+
   try {
     const updated = await prisma.$transaction(
       async (tx) => {
-        const data = {
-          ...(nextNumber !== existing.invoiceNumber
-            ? { invoiceNumber: nextNumber }
-            : {}),
-          ...(itemEdit
-            ? {
-                subtotal: itemEdit.subtotal,
-                taxableAmount: itemEdit.taxableAmount,
-                cgst: itemEdit.cgst,
-                sgst: itemEdit.sgst,
-                igst: itemEdit.igst,
-                totalTax: itemEdit.totalTax,
-                grandTotal: itemEdit.grandTotal,
-                items: {
-                  deleteMany: {},
-                  create: itemEdit.createRows,
-                },
-              }
-            : {}),
-        };
+        // Strict allowlist: the update data is built ONLY from validated values
+        // and engine-computed totals — never a spread of the request body.
+        const data: Prisma.InvoiceUncheckedUpdateInput = {};
+        if (nextNumber !== existing.invoiceNumber) {
+          data.invoiceNumber = nextNumber;
+        }
+        if (customerChanged) {
+          data.customerId = nextCustomerId;
+          data.customerSnapshot = nextCustomerSnapshot as Prisma.InputJsonValue;
+        }
+        if (nextFinancialYearId !== existing.financialYearId) {
+          data.financialYearId = nextFinancialYearId;
+        }
+        if (has("invoiceDate")) data.invoiceDate = nextInvoiceDate;
+        if (has("placeOfSupply")) data.placeOfSupply = nextPlaceOfSupply;
+        if (has("placeOfSupplyCode")) {
+          data.placeOfSupplyCode = nextPlaceOfSupplyCode;
+        }
+        if (nextTaxType !== existing.taxType) data.taxType = nextTaxType;
+        if (nextPricingMode !== existing.pricingMode) {
+          data.pricingMode = nextPricingMode;
+        }
+        if (has("notes")) data.notes = optionalText(raw.notes, "notes");
+        if (has("terms")) data.terms = optionalText(raw.terms, "terms");
+        if (has("dueDate")) {
+          data.dueDate = parseOptionalDate(raw.dueDate, "dueDate");
+        }
+        if (has("ewayBillNumber")) {
+          data.ewayBillNumber = optionalText(
+            raw.ewayBillNumber,
+            "ewayBillNumber",
+          );
+        }
+        if (has("ewayBillDate")) {
+          data.ewayBillDate = parseOptionalDate(raw.ewayBillDate, "ewayBillDate");
+        }
+        if (has("vehicle")) {
+          data.vehicleSnapshot = buildVehicleSnapshot(
+            (raw.vehicle ?? null) as Record<string, unknown> | null,
+          ) as Prisma.InputJsonValue;
+        }
+        if (has("sellerBranchId")) {
+          data.sellerBranchId = nextSellerBranchId;
+          data.sellerBranchSnapshot =
+            nextSellerBranchSnapshot as Prisma.InputJsonValue;
+        }
+        if (has("customerBranchId")) {
+          data.customerBranchId = nextCustomerBranchId;
+          data.customerBranchSnapshot =
+            nextCustomerBranchSnapshot as Prisma.InputJsonValue;
+        }
+        if (itemEdit) {
+          data.subtotal = itemEdit.subtotal;
+          data.taxableAmount = itemEdit.taxableAmount;
+          data.cgst = itemEdit.cgst;
+          data.sgst = itemEdit.sgst;
+          data.igst = itemEdit.igst;
+          data.totalTax = itemEdit.totalTax;
+          data.grandTotal = itemEdit.grandTotal;
+          data.items = {
+            deleteMany: {},
+            create: itemEdit.createRows,
+          };
+        }
         return tx.invoice.update({
           where: { id },
-          // Strict allowlist: the update data is built ONLY from the validated
-          // number and the recomputed items â€” never a spread of the request body.
           data,
           include: { items: true },
         });
