@@ -209,6 +209,50 @@ export interface CustomerBranch {
   updatedAt: string;
 }
 
+/**
+ * A seller ("company") branch: an additional registered place of business the
+ * invoice can be issued from. Owned by a tenant and referenced by invoices via
+ * RESTRICT, so branches are deactivated rather than hard-deleted.
+ */
+export interface BusinessBranch {
+  id: string;
+  businessId: string;
+  name: string;
+  code?: string | null;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  city?: string | null;
+  state?: string | null;
+  stateCode?: string | null;
+  pincode?: string | null;
+  country?: string | null;
+  gstin?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  isActive: boolean;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Writable fields for creating/updating a seller branch. */
+export interface BusinessBranchInput {
+  name: string;
+  code?: string;
+  addressLine1?: string;
+  addressLine2?: string;
+  city?: string;
+  state?: string;
+  stateCode?: string;
+  pincode?: string;
+  country?: string;
+  gstin?: string;
+  phone?: string;
+  email?: string;
+  isActive?: boolean;
+  isDefault?: boolean;
+}
+
 /** Writable fields for creating/updating a customer branch. */
 export interface CustomerBranchInput {
   name: string;

@@ -1,8 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useApp } from "@/context/AppContext";
-import { Invoice, PricingMode } from "@/types";
+import {
+  Invoice,
+  PricingMode,
+  BusinessBranch,
+  CustomerBranch,
+} from "@/types";
 import {
   calculateInvoiceTotals,
   calculateLineTotals,
@@ -13,6 +18,8 @@ import { stateWithCode, INDIAN_STATES } from "@/lib/india";
 import { useSubmitGuard } from "@/hooks/useSubmitGuard";
 import { useModalBehavior } from "@/components/shared/useModalBehavior";
 import { SearchablePicker } from "@/components/invoices/SearchablePicker";
+import { businessBranchesApi } from "@/lib/api/business-branches";
+import { customerBranchesApi } from "@/lib/api/customer-branches";
 import {
   validatePrice,
   validateQuantity,
@@ -53,7 +60,13 @@ export const InvoiceEditModal: React.FC<InvoiceEditModalProps> = ({
   invoice,
   onClose,
 }) => {
-  const { products, customers, companyProfile, updateInvoice } = useApp();
+  const {
+    products,
+    customers,
+    companyProfile,
+    updateInvoice,
+    activeBusinessId,
+  } = useApp();
 
   const initialPlaceOfSupply = (() => {
     const stored = invoice.placeOfSupply || "";
@@ -84,6 +97,16 @@ export const InvoiceEditModal: React.FC<InvoiceEditModalProps> = ({
   );
   const [pricingMode, setPricingMode] = useState<PricingMode>(
     invoice.pricingMode || "inclusive",
+  );
+  const [sellerBranches, setSellerBranches] = useState<BusinessBranch[]>([]);
+  const [customerBranches, setCustomerBranches] = useState<CustomerBranch[]>(
+    [],
+  );
+  const [sellerBranchId, setSellerBranchId] = useState<string>(
+    invoice.sellerBranchId || "",
+  );
+  const [customerBranchId, setCustomerBranchId] = useState<string>(
+    invoice.customerBranchId || "",
   );
   const [notes, setNotes] = useState<string>(invoice.notes || "");
   const [terms, setTerms] = useState<string>(invoice.terms || "");
@@ -141,8 +164,64 @@ export const InvoiceEditModal: React.FC<InvoiceEditModalProps> = ({
     taxType,
   );
 
+  // Seller branches (company) and the selected customer's ship-to branches.
+  // Both are optional: an empty selection means the server keeps/falls back to
+  // the default branch, and the snapshots are always rebuilt server-side.
+  useEffect(() => {
+    if (!activeBusinessId) return;
+    let cancelled = false;
+    void businessBranchesApi
+      .list(activeBusinessId)
+      .then(({ branches }) => {
+        if (cancelled) return;
+        const active = branches.filter((b) => b.isActive);
+        setSellerBranches(active);
+        setSellerBranchId((prev) =>
+          prev && active.some((b) => b.id === prev)
+            ? prev
+            : active.find((b) => b.isDefault)?.id ?? "",
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setSellerBranches([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBusinessId]);
+
+  useEffect(() => {
+    // Initial state is already empty; a cleared customer is handled by
+    // handleCustomerSelect. Nothing to synchronously reset here.
+    if (!activeBusinessId || !customerId) return;
+    let cancelled = false;
+    void customerBranchesApi
+      .list(activeBusinessId, customerId)
+      .then(({ branches }) => {
+        if (cancelled) return;
+        const active = branches.filter((b) => b.isActive);
+        setCustomerBranches(active);
+        setCustomerBranchId((prev) =>
+          prev && active.some((b) => b.id === prev)
+            ? prev
+            : active.find((b) => b.isDefault)?.id ?? "",
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCustomerBranches([]);
+          setCustomerBranchId("");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBusinessId, customerId]);
+
   const handleCustomerSelect = (id: string) => {
     setCustomerId(id);
+    setCustomerBranches([]);
+    setCustomerBranchId("");
     const cust = customers.find((c) => c.id === id);
     if (cust?.billingAddress?.state) {
       const full = stateWithCode(cust.billingAddress.state);
@@ -263,6 +342,8 @@ export const InvoiceEditModal: React.FC<InvoiceEditModalProps> = ({
       dueDate,
       placeOfSupply,
       placeOfSupplyCode,
+      sellerBranchId: sellerBranchId || undefined,
+      customerBranchId: customerBranchId || undefined,
       pricingMode,
       notes: notes.trim() ? notes.trim() : undefined,
       terms,
@@ -484,6 +565,51 @@ export const InvoiceEditModal: React.FC<InvoiceEditModalProps> = ({
               <div className="py-2 px-3 bg-white border border-[#eceef0] rounded-lg text-gray-700 font-medium">
                 {taxType === "interstate" ? "IGST (inter-state)" : "CGST + SGST (intra-state)"}
               </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-gray-700 mb-1">
+                Seller / Company Branch
+              </label>
+              <select
+                value={sellerBranchId}
+                onChange={(e) => setSellerBranchId(e.target.value)}
+                className="w-full bg-white border border-[#eceef0] focus:border-[#93000b] py-2 px-3 rounded-lg outline-none font-medium"
+              >
+                <option value="">Use default branch / primary address</option>
+                {sellerBranches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                    {b.code ? ` (${b.code})` : ""}
+                    {b.isDefault ? " — Default" : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-gray-700 mb-1">
+                Ship-to / Customer Branch
+              </label>
+              <select
+                value={customerBranchId}
+                onChange={(e) => setCustomerBranchId(e.target.value)}
+                disabled={!customerId || customerBranches.length === 0}
+                className="w-full bg-white border border-[#eceef0] focus:border-[#93000b] py-2 px-3 rounded-lg outline-none font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                <option value="">
+                  {customerId
+                    ? "Use customer default / billing address"
+                    : "No customer selected"}
+                </option>
+                {customerBranches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                    {b.code ? ` (${b.code})` : ""}
+                    {b.isDefault ? " — Default" : ""}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 

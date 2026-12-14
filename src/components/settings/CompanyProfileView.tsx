@@ -10,6 +10,7 @@ import { INDIAN_STATES } from "@/lib/india";
 import { saveBusinessSignature, deleteBusinessSignature } from "@/lib/signature";
 import { bakeLogoOrientation } from "@/lib/image-orientation";
 import { SignatureCanvasModal } from "@/components/settings/SignatureCanvasModal";
+import { CompanyBranchesSection } from "@/components/settings/CompanyBranchesSection";
 import { Icon } from "../ui/Icon";
 import {
   Building2,
@@ -746,6 +747,10 @@ export const CompanyProfileView: React.FC = () => {
           </div>
         </div>
       </form>
+
+      {/* Seller (company) branches — separate from the profile form because it
+          has its own server-backed CRUD. */}
+      <CompanyBranchesSection />
 
       {/* Log out */}
       <div className="bg-white p-5 rounded-xl border border-outline-variant/50 shadow-xs">

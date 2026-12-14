@@ -3,7 +3,14 @@
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useApp } from "@/context/AppContext";
-import { Invoice, InvoiceItem, InvoiceStatus, PricingMode } from "@/types";
+import {
+  Invoice,
+  InvoiceItem,
+  InvoiceStatus,
+  PricingMode,
+  BusinessBranch,
+  CustomerBranch,
+} from "@/types";
 import {
   calculateInvoiceTotals,
   calculateLineTotals,
@@ -41,6 +48,8 @@ import {
   markLearningSeen,
 } from "@/lib/document-experience";
 import { openCreatedInvoicePdf } from "@/lib/open-document-pdf";
+import { businessBranchesApi } from "@/lib/api/business-branches";
+import { customerBranchesApi } from "@/lib/api/customer-branches";
 import { Icon } from "../ui/Icon";
 
 interface LineDraft {
@@ -83,6 +92,7 @@ export const AddInvoiceModal: React.FC<AddInvoiceModalProps> = ({
     isServerSequenceReady,
     syncServerSequence,
     canCreateResource,
+    activeBusinessId,
   } = useApp();
   const router = useRouter();
   const isEdit = !!invoice;
@@ -105,6 +115,20 @@ export const AddInvoiceModal: React.FC<AddInvoiceModalProps> = ({
   );
   const [date, setDate] = useState<string>(
     invoice?.date || localDateString()
+  );
+
+  // Seller (company) and customer ship-to branches. Both are optional: when a
+  // selector is empty the server falls back to the business/customer default
+  // branch, and invoices without a default keep the pre-branch behaviour.
+  const [sellerBranches, setSellerBranches] = useState<BusinessBranch[]>([]);
+  const [customerBranches, setCustomerBranches] = useState<CustomerBranch[]>(
+    []
+  );
+  const [sellerBranchId, setSellerBranchId] = useState<string>(
+    invoice?.sellerBranchId || ""
+  );
+  const [customerBranchId, setCustomerBranchId] = useState<string>(
+    invoice?.customerBranchId || ""
   );
 
   // F11 — the financial year is derived from the DOCUMENT DATE (the date is
@@ -224,8 +248,69 @@ export const AddInvoiceModal: React.FC<AddInvoiceModalProps> = ({
     void syncServerSequence(previewFy.id, "invoice");
   }, [isEdit, previewFy.id, syncServerSequence]);
 
+  // Load active seller branches for the active tenant and preselect the default
+  // (or keep the invoice's stored branch when editing). Failures leave the
+  // selector empty, which simply means "use the server default".
+  useEffect(() => {
+    if (!activeBusinessId) return;
+    let cancelled = false;
+    void businessBranchesApi
+      .list(activeBusinessId)
+      .then(({ branches }) => {
+        if (cancelled) return;
+        const active = branches.filter((b) => b.isActive);
+        setSellerBranches(active);
+        setSellerBranchId((prev) =>
+          prev && active.some((b) => b.id === prev)
+            ? prev
+            : active.find((b) => b.isDefault)?.id ?? ""
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setSellerBranches([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBusinessId]);
+
+  // Load the selected customer's active ship-to branches. The default is
+  // preselected; switching customer first clears the previous selection so a
+  // branch belonging to another customer can never be submitted.
+  useEffect(() => {
+    // Initial state is already empty; a cleared customer is handled by
+    // handleCustomerSelect. Nothing to synchronously reset here.
+    if (!activeBusinessId || !customerId) return;
+    let cancelled = false;
+    void customerBranchesApi
+      .list(activeBusinessId, customerId)
+      .then(({ branches }) => {
+        if (cancelled) return;
+        const active = branches.filter((b) => b.isActive);
+        setCustomerBranches(active);
+        setCustomerBranchId((prev) =>
+          prev && active.some((b) => b.id === prev)
+            ? prev
+            : active.find((b) => b.isDefault)?.id ?? ""
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCustomerBranches([]);
+          setCustomerBranchId("");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBusinessId, customerId]);
+
   const handleCustomerSelect = (id: string) => {
     setCustomerId(id);
+    // A ship-to branch belongs to one customer; clear immediately and let the
+    // effect above preselect the new customer's default branch.
+    setCustomerBranches([]);
+    setCustomerBranchId("");
     const cust = customers.find((c) => c.id === id);
     if (cust && cust.billingAddress?.state) {
       const full = stateWithCode(cust.billingAddress.state);
@@ -434,6 +519,8 @@ export const AddInvoiceModal: React.FC<AddInvoiceModalProps> = ({
       dueDate: addDays(date, 15),
       placeOfSupply,
       placeOfSupplyCode,
+      sellerBranchId: sellerBranchId || undefined,
+      customerBranchId: customerBranchId || undefined,
       vehicle:
         vehicleNumber.trim() || driverName.trim()
           ? {
@@ -760,6 +847,63 @@ export const AddInvoiceModal: React.FC<AddInvoiceModalProps> = ({
                 ))}
               </select>
               {!placeOfSupplyCode && null}
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block font-semibold text-gray-700 mb-1">
+                Seller / Company Branch
+              </label>
+              <select
+                value={sellerBranchId}
+                onChange={(e) => setSellerBranchId(e.target.value)}
+                className="w-full bg-white border border-[#eceef0] focus:border-[#93000b] py-2 px-3 rounded-lg outline-none font-medium"
+              >
+                <option value="">Use default branch / primary address</option>
+                {sellerBranches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                    {b.code ? ` (${b.code})` : ""}
+                    {b.isDefault ? " — Default" : ""}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] text-gray-500">
+                {sellerBranches.length > 0
+                  ? "The branch that issues this invoice. Its details are snapshotted on the invoice."
+                  : "No company branches yet — the primary business address is used. Manage branches in Settings."}
+              </p>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block font-semibold text-gray-700 mb-1">
+                Ship-to / Customer Branch
+              </label>
+              <select
+                value={customerBranchId}
+                onChange={(e) => setCustomerBranchId(e.target.value)}
+                disabled={!customerId || customerBranches.length === 0}
+                className="w-full bg-white border border-[#eceef0] focus:border-[#93000b] py-2 px-3 rounded-lg outline-none font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                <option value="">
+                  {customerId
+                    ? "Use customer default / billing address"
+                    : "Select a customer first"}
+                </option>
+                {customerBranches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                    {b.code ? ` (${b.code})` : ""}
+                    {b.isDefault ? " — Default" : ""}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] text-gray-500">
+                {!customerId
+                  ? "Ship-to branches become available once a customer is selected."
+                  : customerBranches.length > 0
+                    ? "Deliver this invoice to one of the customer's branches. Its address is snapshotted on the invoice."
+                    : "This customer has no extra branches yet — add them from the Customers list."}
+              </p>
             </div>
           </div>
 

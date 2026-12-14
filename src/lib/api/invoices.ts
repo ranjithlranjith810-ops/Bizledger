@@ -37,6 +37,8 @@ export interface InvoiceBackendInput {
   dueDate?: string;
   ewayBillNumber?: string;
   ewayBillDate?: string;
+  sellerBranchId?: string;
+  customerBranchId?: string;
   sourceDocument?: { type: "quotation" | "estimate"; id: string };
 }
 
@@ -139,6 +141,11 @@ export function toBackendInput(
     dueDate: invoice.dueDate || undefined,
     ewayBillNumber: invoice.ewayBillNumber || undefined,
     ewayBillDate: invoice.ewayBillDate || undefined,
+    // Explicit branch ids when the form selected one. An omitted value lets the
+    // server fall back to the business/customer default branch, exactly as it
+    // does for invoices that never had a branch selector.
+    sellerBranchId: invoice.sellerBranchId || undefined,
+    customerBranchId: invoice.customerBranchId || undefined,
   };
 }
 
@@ -246,6 +253,8 @@ export interface InvoiceUpdateInput {
   } | null;
   ewayBillNumber?: string;
   ewayBillDate?: string;
+  sellerBranchId?: string;
+  customerBranchId?: string;
   items?: InvoiceUpdateLineInput[];
 }
 
@@ -264,6 +273,10 @@ export function toUpdateInput(invoice: Invoice): InvoiceUpdateInput {
     vehicle: invoice.vehicle ?? null,
     ewayBillNumber: invoice.ewayBillNumber ?? "",
     ewayBillDate: invoice.ewayBillDate ?? "",
+    // An empty string explicitly clears the branch; the server re-resolves and
+    // re-snapshots a non-empty id, rejecting one that is not active/owned.
+    sellerBranchId: invoice.sellerBranchId ?? "",
+    customerBranchId: invoice.customerBranchId ?? "",
     items: invoice.items.map((it) => ({
       productId: it.productId ?? undefined,
       description: it.description,
